@@ -7,7 +7,10 @@ import asyncio
 import json
 import logging
 import socket
+import subprocess
+import sys
 import time
+from pathlib import Path
 from unittest.mock import patch
 
 import httpx
@@ -24,6 +27,7 @@ from app.services.transcription import TranscriptionServiceError, WhisperTranscr
 from test_transcription import make_tiny_wav
 
 SECRET = "shared-secret"
+REPO_ROOT = Path(__file__).resolve().parents[2]
 CONTEXT = ["Priyanka: is the Zephyrine kiosk open?", "Kampong Lantern Club", "Priyanka"]
 LOCAL = TranscriptionResponse(text="from local")
 
@@ -330,6 +334,40 @@ async def test_the_fallback_model_is_dropped_again_after_idle_time(monkeypatch):
         await service.transcribe_wav(make_tiny_wav())
     assert service._model is not None
     await until(lambda: service._model is None)
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="reads /proc")
+def test_dropping_the_model_gives_its_memory_back_to_the_machine():
+    # Many small blocks with one kept at the end: freed, but held by the C library until it is told to let go.
+    script = '''
+import ctypes, sys
+sys.path.insert(0, "server")
+from app.config import Settings
+from app.services.transcription import WhisperTranscriptionService
+def resident():
+    return int(open("/proc/self/statm").read().split()[1]) * 4096 // 1_000_000
+service = WhisperTranscriptionService(Settings(_env_file=None, SPEECH_SERVICE_URL="http://127.0.0.1:9"))
+libc = ctypes.CDLL(None)
+libc.malloc.restype, libc.free.argtypes = ctypes.c_void_p, [ctypes.c_void_p]
+class Model:
+    def __init__(self):
+        self.blocks = [libc.malloc(100_000) for _ in range(2000)]
+        for block in self.blocks:
+            ctypes.memset(block, 1, 100_000)
+        self.last = libc.malloc(100_000)
+    def __del__(self):
+        for block in self.blocks:
+            libc.free(block)
+before = resident()
+service._model = Model()
+loaded = resident()
+service._drop_model()
+print(before, loaded, resident())
+'''
+    out = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, check=True, cwd=REPO_ROOT)
+    before, loaded, after = map(int, out.stdout.split())
+    assert loaded - before > 150
+    assert after - before < 50
 
 
 @pytest.mark.asyncio

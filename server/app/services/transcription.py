@@ -1,4 +1,5 @@
 import asyncio
+import ctypes
 import gc
 import io
 import json
@@ -104,6 +105,7 @@ class WhisperTranscriptionService:
         # A transcription still running keeps its own reference, and starts the idle time again when it ends.
         self._model = None
         gc.collect()
+        _return_free_memory()
 
     async def transcribe_wav(
         self, wav_bytes: bytes, language: Optional[str] = None, context: Sequence[str] = ()
@@ -221,6 +223,14 @@ class WhisperTranscriptionService:
             language=getattr(info, "language", None),
             duration_seconds=getattr(info, "duration", None),
         )
+
+
+def _return_free_memory() -> None:
+    """glibc keeps most of a dropped model (about 300 MB of `small`) for itself unless told to let go."""
+    try:
+        ctypes.CDLL(None).malloc_trim(0)
+    except (AttributeError, OSError, TypeError):
+        pass  # macOS, Windows, musl: nothing to do
 
 
 EXPECTED_SAMPLE_RATE = 16000
