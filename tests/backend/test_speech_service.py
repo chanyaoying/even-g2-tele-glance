@@ -223,6 +223,31 @@ async def test_groq_alone_never_sees_context():
     assert b"Zephyrine" not in sent[0] and b"Lantern" not in sent[0]
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status,answer", [
+    (422, {"error": "wrong_language"}),
+    (200, {"text": "a guess in English", "language": "en"}),  # it ignored the language it was asked for
+])
+async def test_a_language_the_service_cannot_do_goes_to_the_local_model(status, answer):
+    async with StandIn() as shared:
+        shared.status, shared.answer = status, answer
+        service = WhisperTranscriptionService(make_settings(shared.url))
+        with local_model(service) as local:
+            assert (await service.transcribe_wav(make_tiny_wav(), "de", CONTEXT)).text == "from local"
+        assert shared.transcribed()[0][0]["language"] == "de"
+    assert local.call_args.args[1] == "de"
+
+
+@pytest.mark.asyncio
+async def test_another_language_that_the_service_can_do_stays_there():
+    async with StandIn() as shared:
+        shared.answer = {"text": "Guten Tag", "language": "de"}
+        service = WhisperTranscriptionService(make_settings(shared.url))
+        with local_model(service) as local:
+            assert (await service.transcribe_wav(make_tiny_wav(), "de")).text == "Guten Tag"
+    local.assert_not_called()
+
+
 # --- silence, and hints as text -------------------------------------------------------------------------
 
 

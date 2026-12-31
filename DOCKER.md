@@ -25,8 +25,8 @@ Whisper models are cached in the `whisper-models` volume (first transcription do
 
 The container also joins the external Docker network `speech`, which has no way out. `deploy.sh` creates it
 if it is missing; by hand: `docker network create --internal speech`. The service is used only with
-`SPEECH_SERVICE_URL=http://speech:8080` in `.env`; remove that line and run `./deploy.sh` to go back to the
-local model for everything.
+`SPEECH_SERVICE_URL=http://speech:8080` in `.env`; to go back to the local model for everything,
+comment out that line and run `docker compose up -d` (a few seconds, no rebuild, no new app).
 
 ## Install on the glasses
 

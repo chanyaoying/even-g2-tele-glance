@@ -47,6 +47,8 @@ class SpeechServiceClient:
         if not isinstance(text, str):
             raise SpeechServiceUnavailable("unreadable answer")
         heard_language, seconds = payload.get("language"), payload.get("seconds")
+        if language and text.strip() and isinstance(heard_language, str) and heard_language != language:
+            raise SpeechServiceUnavailable("wrong language")
         return TranscriptionResponse(
             text=text.strip(),
             language=heard_language if isinstance(heard_language, str) else None,

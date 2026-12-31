@@ -182,7 +182,7 @@ Unset, nothing changes. When it is set:
 
 - When a recording begins, the phone calls `POST /api/transcribe/warm` and the backend passes that on, so that the service's model is ready when the recording ends.
 - The recording, the language and text from the open chat (last messages, chat and topic name, senders; about 4,000 characters at most) go to the service, so that names and rare words are spelled right.
-- If the service is away, busy, broken or late, the local Whisper model transcribes the same recording, without the chat text. That model is loaded only then and dropped again after 10 idle minutes, so `WHISPER_PRELOAD` has no effect. Keep it downloaded: the very first fallback has to fetch it otherwise.
+- If the service is away, busy, broken, late, or cannot do the language chosen in Settings, the local Whisper model transcribes the same recording, without the chat text. That model is loaded only then and dropped again after 10 idle minutes, so `WHISPER_PRELOAD` has no effect. Keep it downloaded: the very first fallback has to fetch it otherwise.
 - `GROQ_API_KEY` is ignored: recordings stay on your own network.
 
 The service has to offer:
@@ -191,6 +191,8 @@ The service has to offer:
 | --- | --- | --- |
 | `POST /transcribe`, `Content-Type: audio/wav` | one line of JSON `{"context": ["nearest first", ...], "language": "en", "deadline": 15}`, a newline, then the WAV bytes. `context` may be missing; `language` can be `auto`. | `200 {"text": "...", "language": "en", "seconds": 2.5}`; an empty `text` means no words were heard. Any other status makes the backend use its own model. |
 | `POST /warm` | none | `202` at once |
+
+To go back, comment out `SPEECH_SERVICE_URL` in the root `.env` and restart the backend (Docker: `docker compose up -d`, no rebuild). The app needs no change.
 
 The backend sends no password to it, so it must be reachable only by the backend (for example over an internal Docker network). It must never answer with words that were only in `context`. The phone's own `STT Server Url` setting is something else: that server never gets chat text.
 
