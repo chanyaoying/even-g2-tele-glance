@@ -42,6 +42,7 @@ distribution with auto-generated sessions, anonymous public sign-up.
 | User phone number (entered at phone-code login) | frontend phone UI, transient | text | AES-GCM-encrypted in `start_phone_login` body |
 | Telegram login code (entered by user) | frontend phone UI, transient | text | AES-GCM-encrypted in `complete_phone_login` body |
 | Phone-code hash returned by Telethon | backend in-memory dict keyed by phone, on a pending login client that is discarded once sign-in succeeds | text | stays in backend memory |
+| Speech context (last messages, chat/topic name, senders of the open thread; about 4,000 characters) | phone and backend memory during one voice reply | JSON | AES-GCM-encrypted `context` field of the `/api/transcribe` upload; then plain HTTP from the backend to `SPEECH_SERVICE_URL`, only if that is set |
 | User `chatId` / `topicId` / message text | backend session state, in-flight JSON | text | AES-GCM-encrypted over the wire |
 
 ## 3. Git-tracked files: what is and is not checked in
@@ -144,6 +145,11 @@ frontend no longer carries a public shared-backend default.
 - Encrypted JSON envelopes: every `/api/...` request and response body
   passes through `encrypt_payload`/`decrypt_payload` when the auth
   header is present and the secret is set. `Content-Type` must be JSON.
+- The `/api/transcribe` upload is multipart and carries the audio unencrypted at
+  this layer, as before. Its optional `context` field is chat text, so the phone
+  seals it with the same scheme and AAD as a request body. The backend never
+  accepts it in the clear: a field that does not decrypt is dropped, and the
+  reply is transcribed without it.
 - Purpose-bound AADs (protocol 2). The AES-GCM additional authenticated
   data names what a ciphertext is for, so a ciphertext captured in one role
   (say, a response) cannot be replayed in another (as a request body):
@@ -151,7 +157,7 @@ frontend no longer carries a public shared-backend default.
   | Purpose | Proto 1 (no header) | Proto 2 (`X-TeleGlance-Proto: 2`) |
   | --- | --- | --- |
   | `X-TeleGlance-Auth` header | `teleglance-auth-v1` | `teleglance-auth-v1` |
-  | Request body `{"encryptedPayload"}` | `teleglance-auth-v1` | `teleglance-req-v1` |
+  | Request body `{"encryptedPayload"}`, `context` field of `/api/transcribe` | `teleglance-auth-v1` | `teleglance-req-v1` |
   | JSON response body and SSE event `data:` | `teleglance-auth-v1` | `teleglance-resp-v1` |
 
   A request opts in by sending `X-TeleGlance-Proto: 2`; the backend then
@@ -224,6 +230,10 @@ The user-facing Settings hint discloses the risk: *"When enabled, raw
 glasses input events are sent to the backend debug endpoint and may
 include message or gesture context."*
 
+- Speech context keys (`context`, `texts`, `words`, `hints`, `senders`) are
+  replaced by `[redacted]` whole, lists and objects included. The app never logs
+  them in the first place: only the number of context texts is recorded.
+
 ## 9. Backend error responses
 
 Clients never see raw exception text. `wrap_telegram_error`
@@ -266,6 +276,22 @@ the debug event store does not include raw request headers.
   services idle for 30 minutes without an open update stream are
   disconnected, as are expired sessions and abandoned phone logins. Logout
   removes the service; shutdown disconnects all of them.
+
+## 10a. Shared speech service (optional)
+
+With `SPEECH_SERVICE_URL` set, the backend sends recordings and speech context to
+that address. Unset, the backend does not even decrypt a `context` field.
+
+- The address is a backend setting; neither the phone nor a request can change it.
+  Redirects are not followed and proxy variables are ignored.
+- The hop is plain HTTP without a password. Put the service on a network that only
+  its callers can reach and that has no way out (an internal Docker network).
+- Context goes to this service only: not to Groq, not to a custom STT URL, not to
+  the local model.
+- Neither the context nor the text is logged. If the service fails, the log names
+  the kind of failure only (`ConnectError`, `status 503`).
+- A silent recording is refused before anything is sent. For unclear sound the
+  service itself must make sure that no hint comes back as text.
 
 ## 11. Telethon logging filter
 

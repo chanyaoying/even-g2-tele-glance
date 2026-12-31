@@ -50,6 +50,7 @@ Relevant public settings:
 - `TAILSCALE_ENABLED`: defaults to `true`; keep enabled for local Tailscale testing. Set `TAILSCALE_ENABLED=false` only if you are not using Tailscale and want to rely on a LAN IP.
 - `TELEGLANCE_SHARED_SECRET`: required shared secret for encrypted backend API payloads over HTTP. Generate with `openssl rand -base64 32` or choose your own strong string, then enter the same value in TeleGlance Settings.
 - `WHISPER_MODEL`, `WHISPER_DEVICE`, `WHISPER_COMPUTE_TYPE`: optional local Whisper STT tuning. Defaults already run with `base`, `auto`, and `int8`.
+- `SPEECH_SERVICE_URL`: optional shared speech-to-text service on your own private network. Leave it unset unless you run one; see [Shared Speech Service](#shared-speech-service-optional).
 
 Backend URL, STT URL, Telegram API ID/hash, Telegram session, and backend shared secret are configured in the frontend Settings page. `TELEGLANCE_SHARED_SECRET` must be configured on both sides. Telegram auth is sent in an encrypted header, JSON request bodies are encrypted, and JSON responses are encrypted before they are sent back to the app.
 
@@ -168,6 +169,31 @@ Audio for transcription is sent to whichever STT/backend URL is configured. Leav
 
 Custom STT requests intentionally do not include Telegram auth headers. If you set a separate STT URL, that server must provide its own access control if it is reachable by anyone else.
 
+### Shared Speech Service (Optional)
+
+If you run one speech-to-text service for several of your own tools, the backend can use it instead of loading its own model. In the root `.env`:
+
+```sh
+SPEECH_SERVICE_URL=http://speech:8080
+# SPEECH_SERVICE_TIMEOUT_SECONDS=15   # 1 to 25, then the local model takes over
+```
+
+Unset, nothing changes. When it is set:
+
+- When a recording begins, the phone calls `POST /api/transcribe/warm` and the backend passes that on, so that the service's model is ready when the recording ends.
+- The recording, the language and text from the open chat (last messages, chat and topic name, senders; about 4,000 characters at most) go to the service, so that names and rare words are spelled right.
+- If the service is away, busy, broken or late, the local Whisper model transcribes the same recording, without the chat text. That model is loaded only then and dropped again after 10 idle minutes, so `WHISPER_PRELOAD` has no effect. Keep it downloaded: the very first fallback has to fetch it otherwise.
+- `GROQ_API_KEY` is ignored: recordings stay on your own network.
+
+The service has to offer:
+
+| Request | Body | Answer |
+| --- | --- | --- |
+| `POST /transcribe`, `Content-Type: audio/wav` | one line of JSON `{"context": ["nearest first", ...], "language": "en", "deadline": 15}`, a newline, then the WAV bytes. `context` may be missing; `language` can be `auto`. | `200 {"text": "...", "language": "en", "seconds": 2.5}`; an empty `text` means no words were heard. Any other status makes the backend use its own model. |
+| `POST /warm` | none | `202` at once |
+
+The backend sends no password to it, so it must be reachable only by the backend (for example over an internal Docker network). It must never answer with words that were only in `context`. The phone's own `STT Server Url` setting is something else: that server never gets chat text.
+
 ## Run The Frontend Locally
 
 ```sh
@@ -260,5 +286,7 @@ This protects app-level payloads from passive HTTP sniffing, but it is not a ful
 Custom STT servers never receive Telegram auth headers from the frontend. They still receive voice audio and transcript-relevant content, so only configure STT URLs you trust.
 
 Run your own backend. Do not point this app at a shared public backend unless that backend has real user authentication, encrypted session handling, rate limiting, and a clear privacy policy.
+
+With `SPEECH_SERVICE_URL` set on the backend, text from the open chat goes along with a voice reply: encrypted from the phone to your backend like message text, then in plain HTTP from the backend to that service. It is never logged or stored, and never sent to Groq or to a custom STT server.
 
 Audio for transcription is sent to the configured STT/backend URL. Use a backend or STT server you control if message and audio privacy matter.

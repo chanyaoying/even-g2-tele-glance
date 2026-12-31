@@ -21,6 +21,13 @@ curl https://teleglance.homelab.chanyaoying.com/health
 
 Whisper models are cached in the `whisper-models` volume (first transcription downloads the model).
 
+## Shared speech service
+
+The container also joins the external Docker network `speech`, which has no way out. `deploy.sh` creates it
+if it is missing; by hand: `docker network create --internal speech`. The service is used only with
+`SPEECH_SERVICE_URL=http://speech:8080` in `.env`; remove that line and run `./deploy.sh` to go back to the
+local model for everything.
+
 ## Install on the glasses
 
 Package and release with `node scripts/upload.mjs --publish -m "<changelog>"` (uploads, creates the
