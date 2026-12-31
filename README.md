@@ -189,7 +189,7 @@ The service has to offer:
 
 | Request | Body | Answer |
 | --- | --- | --- |
-| `POST /transcribe`, `Content-Type: audio/wav` | one line of JSON `{"context": ["nearest first", ...], "language": "en", "deadline": 15}`, a newline, then the WAV bytes. `context` may be missing; `language` can be `auto`. | `200 {"text": "...", "language": "en", "seconds": 2.5}`; an empty `text` means no words were heard. Any other status makes the backend use its own model. |
+| `POST /transcribe`, `Content-Type: audio/wav` | one line of JSON `{"context": ["nearest first", ...], "language": "en", "deadline": 15}`, a newline, then the WAV bytes. `context` may be missing; `language` can be `auto`. A language it cannot do must be refused. | `200 {"text": "...", "seconds": 2.5}`, optionally with `language`; an empty `text` means no words were heard. Any other status makes the backend use its own model. |
 | `POST /warm` | none | `202` at once |
 
 To go back, comment out `SPEECH_SERVICE_URL` in the root `.env` and restart the backend (Docker: `docker compose up -d`, no rebuild). The app needs no change.

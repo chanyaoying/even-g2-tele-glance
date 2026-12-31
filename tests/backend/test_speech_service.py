@@ -32,7 +32,7 @@ class StandIn:
     """The shared service as its README describes it: one JSON line, then the sound."""
 
     def __init__(self):
-        self.status, self.answer, self.delay, self.raw_answer = 200, {"text": "from shared", "language": "en", "seconds": 0.5}, 0.0, None
+        self.status, self.answer, self.delay, self.raw_answer = 200, {"text": "from shared", "seconds": 0.5}, 0.0, None
         self.warm_status = 202
         self.requests, self.hung_up = [], 0
 
@@ -225,7 +225,7 @@ async def test_groq_alone_never_sees_context():
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("status,answer", [
-    (422, {"error": "wrong_language"}),
+    (400, {"error": "wrong_language"}),
     (200, {"text": "a guess in English", "language": "en"}),  # it ignored the language it was asked for
 ])
 async def test_a_language_the_service_cannot_do_goes_to_the_local_model(status, answer):

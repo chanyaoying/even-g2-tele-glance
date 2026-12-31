@@ -1,8 +1,8 @@
 """Client for an optional shared speech-to-text service on the same private network (SPEECH_SERVICE_URL).
 
-`POST /transcribe` takes one JSON line, a newline and the WAV bytes, and answers `{"text", "language", "seconds"}`;
+`POST /transcribe` takes one JSON line, a newline and the WAV bytes, and answers `{"text", "seconds"}`;
 an empty text means that no words were heard. `POST /warm` asks it to load its model. Any other answer, or none in
-time, raises SpeechServiceUnavailable and the caller uses its own model.
+time (or a language it cannot do), raises SpeechServiceUnavailable and the caller uses its own model.
 
 `context` is text from the open chat. It goes to this service only, and never into a log or an exception.
 """
@@ -51,7 +51,7 @@ class SpeechServiceClient:
             raise SpeechServiceUnavailable("wrong language")
         return TranscriptionResponse(
             text=text.strip(),
-            language=heard_language if isinstance(heard_language, str) else None,
+            language=heard_language if isinstance(heard_language, str) else language,
             duration_seconds=seconds if isinstance(seconds, (int, float)) else None,
         )
 
