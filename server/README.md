@@ -31,6 +31,8 @@ Optional Whisper tuning lives in the root `.env`; defaults are `base`, `auto`, a
 - `WHISPER_COMPUTE_TYPE`
 - advanced optional: `WHISPER_BEAM_SIZE`, `WHISPER_BEST_OF`, `WHISPER_TEMPERATURE`, `WHISPER_CONDITION_ON_PREVIOUS_TEXT`
 
+`SPEECH_SERVICE_URL` (optional) puts a shared speech service in front of the local model; see the root README. `POST /api/transcribe` then also uses an optional form field `context`: `{"texts": ["nearest first", ...]}` encrypted like a JSON request body. `POST /api/transcribe/warm` tells that a recording has begun; it answers `{"status": "ok"}` at once and does nothing without the setting.
+
 The frontend can optionally point STT at another server, but that server must implement the same `/api/transcribe` contract. Custom STT requests intentionally do not include Telegram auth headers, so custom STT servers need their own access control if exposed beyond a trusted network.
 
 ## Required Encrypted App Payloads

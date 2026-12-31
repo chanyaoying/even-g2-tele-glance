@@ -1,4 +1,5 @@
 import asyncio
+import gc
 import io
 import json
 import logging
@@ -8,16 +9,24 @@ import urllib.request
 import uuid
 import wave
 from dataclasses import dataclass
-from typing import Optional
+from typing import Optional, Sequence
 
 from app.config import Settings
 from app.models import TranscriptionResponse
+from app.services.speech_service import SpeechServiceClient, SpeechServiceUnavailable
 
 
 logger = logging.getLogger(__name__)
 GROQ_TRANSCRIPTIONS_URL = "https://api.groq.com/openai/v1/audio/transcriptions"
 # A recording waits at most this long for a free transcription slot before the phone is told to retry.
 TRANSCRIBE_QUEUE_WAIT_SECONDS = 30.0
+# With a shared speech service the phone's 60 s must cover this wait, the service's timeout (25 s at most) and then
+# the local model, for which LOCAL_RESERVE_SECONDS stay.
+SHARED_QUEUE_WAIT_SECONDS = 10.0
+LOCAL_RESERVE_SECONDS = 25.0
+# The fallback model is dropped after this long without use (only with a shared speech service).
+LOCAL_IDLE_SECONDS = 600.0
+NO_SPEECH_MESSAGE = "no speech detected in recording"
 SILENT_MESSAGE = "recording is silent — try speaking closer to the glasses microphone"
 
 
@@ -39,12 +48,20 @@ class WhisperTranscriptionService:
         self._slots: Optional[asyncio.Semaphore] = None
         # The preload task and the first request both load from worker threads; only one may build the model.
         self._model_lock = threading.Lock()
+        self._idle_timer: Optional[asyncio.TimerHandle] = None
+        self._shared: Optional[SpeechServiceClient] = None
+        if self.settings.speech_service_url:
+            self._shared = SpeechServiceClient(
+                self.settings.speech_service_url, self.settings.speech_service_timeout_seconds
+            )
 
     def _load_model(self):
-        if self._model is not None:
-            return self._model
+        model = self._model  # read once: _drop_model may clear it from the event loop meanwhile
+        if model is not None:
+            return model
         with self._model_lock:
-            if self._model is None:
+            model = self._model
+            if model is None:
                 try:
                     from faster_whisper import WhisperModel
                 except ImportError as exc:
@@ -52,13 +69,13 @@ class WhisperTranscriptionService:
                         "faster-whisper is not installed. Install server requirements."
                     ) from exc
 
-                self._model = WhisperModel(
+                model = self._model = WhisperModel(
                     self.settings.whisper_model,
                     device=self.settings.whisper_device,
                     compute_type=self.settings.whisper_compute_type,
                     **({"revision": self.settings.whisper_model_revision} if self.settings.whisper_model_revision else {}),
                 )
-        return self._model
+        return model
 
     async def preload(self) -> None:
         """Load the model ahead of the first recording; failures are left for the first real request."""
@@ -67,7 +84,31 @@ class WhisperTranscriptionService:
         except Exception:
             pass
 
-    async def transcribe_wav(self, wav_bytes: bytes, language: Optional[str] = None) -> TranscriptionResponse:
+    async def warm(self) -> None:
+        """A recording has begun: wake the shared service, or load the local model if it cannot help."""
+        if self._shared is None:
+            return
+        try:
+            await self._shared.warm()
+        except SpeechServiceUnavailable as exc:
+            logger.warning("speech service cannot warm up (%s); loading the local model", exc)
+            await self.preload()
+            self._drop_model_when_idle()
+
+    def _drop_model_when_idle(self) -> None:
+        if self._idle_timer is not None:
+            self._idle_timer.cancel()
+        self._idle_timer = asyncio.get_running_loop().call_later(LOCAL_IDLE_SECONDS, self._drop_model)
+
+    def _drop_model(self) -> None:
+        # A transcription still running keeps its own reference, and starts the idle time again when it ends.
+        self._model = None
+        gc.collect()
+
+    async def transcribe_wav(
+        self, wav_bytes: bytes, language: Optional[str] = None, context: Sequence[str] = ()
+    ) -> TranscriptionResponse:
+        """`context` (text from the open chat, nearest first) is for the shared speech service only."""
         if not wav_bytes:
             raise TranscriptionServiceError("audio payload is empty")
         if not _looks_like_wav(wav_bytes):
@@ -75,16 +116,19 @@ class WhisperTranscriptionService:
             raise TranscriptionServiceError("audio must be a RIFF/WAVE file")
         if self._slots is None:
             self._slots = asyncio.Semaphore(max(1, self.settings.transcribe_max_concurrent))
+        queue_wait = SHARED_QUEUE_WAIT_SECONDS if self._shared is not None else TRANSCRIBE_QUEUE_WAIT_SECONDS
         try:
-            await asyncio.wait_for(self._slots.acquire(), timeout=TRANSCRIBE_QUEUE_WAIT_SECONDS)
+            await asyncio.wait_for(self._slots.acquire(), timeout=queue_wait)
         except TimeoutError as exc:
             raise TranscriptionBusyError("transcription is busy, please retry") from exc
         try:
-            return await self._transcribe_in_slot(wav_bytes, language)
+            return await self._transcribe_in_slot(wav_bytes, language, context)
         finally:
             self._slots.release()
 
-    async def _transcribe_in_slot(self, wav_bytes: bytes, language: Optional[str]) -> TranscriptionResponse:
+    async def _transcribe_in_slot(
+        self, wav_bytes: bytes, language: Optional[str], context: Sequence[str]
+    ) -> TranscriptionResponse:
         # Decode and measure once, off the event loop (a 2 MB recording is ~1M samples).
         wav = await asyncio.to_thread(_read_wav, wav_bytes)
         max_seconds = self.settings.transcribe_max_seconds
@@ -94,7 +138,16 @@ class WhisperTranscriptionService:
             # Glasses can produce near-silent recordings; feeding silence to faster-whisper produces NaN
             # in the mel spectrogram, and Groq bills it anyway.
             raise TranscriptionServiceError(SILENT_MESSAGE)
-        if self.settings.groq_api_key:
+        if self._shared is not None:
+            try:
+                result = await self._shared.transcribe(wav_bytes, language, context)
+            except SpeechServiceUnavailable as exc:
+                logger.warning("speech service gave no answer (%s); using the local model", exc)
+            else:
+                if not result.text:
+                    raise TranscriptionServiceError(NO_SPEECH_MESSAGE)
+                return result
+        elif self.settings.groq_api_key:
             try:
                 return await asyncio.to_thread(self._transcribe_groq, wav_bytes, language)
             except TranscriptionServiceError:
@@ -105,8 +158,12 @@ class WhisperTranscriptionService:
         # One transcription at a time, off the event loop so other requests stay responsive.
         if self._lock is None:
             self._lock = asyncio.Lock()
-        async with self._lock:
-            return await asyncio.to_thread(self._transcribe_blocking, audio, language)
+        try:
+            async with self._lock:
+                return await asyncio.to_thread(self._transcribe_blocking, audio, language)
+        finally:
+            if self._shared is not None:
+                self._drop_model_when_idle()
 
     def _transcribe_groq(self, wav_bytes: bytes, language: Optional[str]) -> TranscriptionResponse:
         boundary = uuid.uuid4().hex
@@ -136,7 +193,7 @@ class WhisperTranscriptionService:
             payload = json.loads(response.read().decode("utf-8"))
         text = str(payload.get("text", "")).strip()
         if not text:
-            raise TranscriptionServiceError("no speech detected in recording")
+            raise TranscriptionServiceError(NO_SPEECH_MESSAGE)
         return TranscriptionResponse(
             text=text,
             language=payload.get("language"),
@@ -158,7 +215,7 @@ class WhisperTranscriptionService:
         )
         text = " ".join(seg.text.strip() for seg in segments)
         if not text:
-            raise TranscriptionServiceError("no speech detected in recording")
+            raise TranscriptionServiceError(NO_SPEECH_MESSAGE)
         return TranscriptionResponse(
             text=text,
             language=getattr(info, "language", None),

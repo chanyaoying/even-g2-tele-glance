@@ -51,6 +51,7 @@ from app.models import (
 )
 from app.services.audio import pcm16le_to_wav
 from app.services.secure_auth import PROTO_HEADER, SecureAuthError, decrypt_payload, encrypt_payload, payload_aads
+from app.services.speech_service import parse_context
 from app.services.telegram import (
     TelegramRateLimitError,
     TelegramService,
@@ -109,6 +110,9 @@ DEBUG_NOTE_MAX_CHARS = 200
 # String values under these keys can carry chat names or message text; diagnostics never need them.
 _DEBUG_REDACTED_KEYS = {"text", "caption", "title", "body", "content", "transcript", "sender", "username", "firstname", "lastname", "phone", "code", "password", "session"}
 
+# Speech context (text from the open chat) is dropped whole, lists and objects included.
+_DEBUG_DROPPED_KEYS = {"context", "texts", "words", "hints", "senders"}
+
 
 def _redact_debug_value(value: object, depth: int = 0) -> object:
     if depth > 8:
@@ -117,7 +121,9 @@ def _redact_debug_value(value: object, depth: int = 0) -> object:
         redacted = {}
         for key, item in value.items():
             lowered = str(key).lower()
-            if isinstance(item, str) and (lowered in _DEBUG_REDACTED_KEYS or lowered.endswith("itemname")):
+            if lowered in _DEBUG_DROPPED_KEYS and item is not None:
+                redacted[key] = "[redacted]"
+            elif isinstance(item, str) and (lowered in _DEBUG_REDACTED_KEYS or lowered.endswith("itemname")):
                 redacted[key] = f"[redacted {len(item)} chars]"
             else:
                 redacted[key] = _redact_debug_value(item, depth + 1)
@@ -151,8 +157,9 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
     app_settings = settings or get_settings()
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
-        if app_settings.whisper_preload:
-            # Warm the model in the background so the first recording after a restart is not slow.
+        if app_settings.whisper_preload and not app_settings.speech_service_url:
+            # Warm the model in the background so the first recording after a restart is not slow. With a shared
+            # speech service the local model is only the fallback and stays out of memory until needed.
             _app.state.preload_task = asyncio.create_task(get_transcription_service().preload())
         sweeper = asyncio.create_task(_sweep_services_forever())
         try:
@@ -169,6 +176,7 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
     api = FastAPI(title="TeleGlance Backend", lifespan=lifespan)
     debug_events: deque[dict] = deque(maxlen=100)
     debug_file_logger = _debug_file_logger()
+    warm_task: Optional[asyncio.Task] = None
 
     async def require_app_backend_auth(request: Request) -> None:
         validate_backend_auth(request.headers.get("X-TeleGlance-Auth"), app_settings.teleglance_shared_secret)
@@ -499,8 +507,10 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
 
     @api.post("/api/transcribe", response_model=TranscriptionResponse, dependencies=[Depends(require_transcribe_auth)])
     async def transcribe(
+        request: Request,
         audio: UploadFile = File(...),
         language: str = Form(""),
+        context: str = Form(""),
         transcription: WhisperTranscriptionService = Depends(get_transcription_service),
     ) -> TranscriptionResponse:
         max_bytes = app_settings.transcribe_max_upload_bytes
@@ -512,8 +522,12 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
                 raw = pcm16le_to_wav(raw)
             except ValueError as exc:  # our own validation messages
                 raise HTTPException(status_code=400, detail=str(exc)) from exc
+        # Text from the open chat, sealed by the phone like a request body. Only a shared speech service gets it.
+        hints = {}
+        if context and app_settings.speech_service_url:
+            hints["context"] = _open_context(context, request, app_settings.teleglance_shared_secret or "")
         try:
-            return await transcription.transcribe_wav(raw, language=language or None)
+            return await transcription.transcribe_wav(raw, language=language or None, **hints)
         except TranscriptionBusyError as exc:
             raise HTTPException(status_code=503, detail=str(exc), headers={"Retry-After": "5"}) from exc
         except TranscriptionServiceError as exc:
@@ -524,10 +538,29 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
             timing_logger.exception("transcription failed (%d bytes)", len(raw))
             raise HTTPException(status_code=500, detail="transcription failed") from exc
 
+    @api.post("/api/transcribe/warm", dependencies=[Depends(require_app_backend_auth)])
+    async def warm_transcription(
+        transcription: WhisperTranscriptionService = Depends(get_transcription_service),
+    ) -> dict[str, str]:
+        """The phone calls this when recording begins; the answer never waits for a model."""
+        nonlocal warm_task
+        if app_settings.speech_service_url and (warm_task is None or warm_task.done()):
+            warm_task = asyncio.create_task(transcription.warm())
+        return {"status": "ok"}
+
     return api
 
 
 app = create_app()
+
+
+def _open_context(sealed: str, request: Request, shared_secret: str) -> list[str]:
+    request_aad, _response_aad = payload_aads(request.headers.get(PROTO_HEADER))
+    try:
+        return parse_context(decrypt_payload(sealed, shared_secret, request_aad))
+    except SecureAuthError as exc:  # fixed messages; a reply must not fail because of its hints
+        timing_logger.warning("transcribe context ignored: %s", exc)
+        return []
 
 
 async def _sweep_services_forever() -> None:

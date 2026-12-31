@@ -2,6 +2,7 @@ from functools import lru_cache
 import logging
 from pathlib import Path
 from typing import Optional
+from urllib.parse import urlsplit
 
 from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -11,6 +12,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 logger = logging.getLogger(__name__)
 PLACEHOLDER_SHARED_SECRETS = {"<enter-secret-token>", "my-secret-token", "changeme", "change-me", "secret"}
 MIN_RECOMMENDED_SECRET_LENGTH = 16
+MAX_SPEECH_SERVICE_TIMEOUT_SECONDS = 25.0
 
 
 class Settings(BaseSettings):
@@ -37,6 +39,11 @@ class Settings(BaseSettings):
     groq_api_key: Optional[str] = Field(default=None, validation_alias="GROQ_API_KEY")
     groq_stt_model: str = Field(default="whisper-large-v3-turbo", validation_alias="GROQ_STT_MODEL")
     groq_stt_timeout_seconds: float = Field(default=20.0, validation_alias="GROQ_STT_TIMEOUT_SECONDS")
+    # Optional shared speech-to-text service on a private network. Unset = the local model (or Groq) as above.
+    # When set it is asked first and gets text from the open chat as context; the local model is the fallback
+    # (loaded only then) and Groq is not used.
+    speech_service_url: Optional[str] = Field(default=None, validation_alias="SPEECH_SERVICE_URL")
+    speech_service_timeout_seconds: float = Field(default=15.0, validation_alias="SPEECH_SERVICE_TIMEOUT_SECONDS")
     transcribe_max_upload_bytes: int = Field(default=2_000_000, validation_alias="TRANSCRIBE_MAX_UPLOAD_BYTES")
     # Recordings allowed in flight at once (each waits up to 30 s for a slot, then gets 503) and their length.
     transcribe_max_concurrent: int = Field(default=2, validation_alias="TRANSCRIBE_MAX_CONCURRENT")
@@ -63,6 +70,23 @@ class Settings(BaseSettings):
                 MIN_RECOMMENDED_SECRET_LENGTH,
             )
         return value
+
+    @field_validator("speech_service_url")
+    @classmethod
+    def check_speech_service_url(cls, value: Optional[str]) -> Optional[str]:
+        stripped = (value or "").strip().rstrip("/")
+        if not stripped:
+            return None
+        parts = urlsplit(stripped)
+        if parts.scheme not in {"http", "https"} or not parts.hostname or "@" in parts.netloc or parts.query or parts.fragment:
+            raise ValueError("SPEECH_SERVICE_URL must be a plain http(s) address such as http://speech:8080")
+        return stripped
+
+    @field_validator("speech_service_timeout_seconds")
+    @classmethod
+    def bound_speech_service_timeout(cls, value: float) -> float:
+        # The phone gives up after 60 s; the local model needs the rest of that time (see transcription.py).
+        return min(MAX_SPEECH_SERVICE_TIMEOUT_SECONDS, max(1.0, value))
 
     @field_validator("backend_cors_origins", mode="before")
     @classmethod

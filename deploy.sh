@@ -21,6 +21,8 @@ check() {
 }
 
 deploy() {
+	# Shared with the speech service, whichever is deployed first makes it.
+	docker network inspect speech >/dev/null 2>&1 || docker network create --internal speech >/dev/null
 	compose build "${services[@]}"
 	compose up -d --no-deps "${services[@]}"
 }

@@ -12,6 +12,7 @@ services:
       DEBUG_LOG_PATH: /logs/debug-events.jsonl
     networks:
       - homelab
+      - speech
     ports:
       # Loopback only (debugging). Clients reach the backend through Caddy, which proxies
       # teleglance.homelab.chanyaoying.com to teleglance:8787 over the shared Docker network.
@@ -24,6 +25,10 @@ networks:
   # The network Caddy lives on (homelab compose project).
   homelab:
     name: homelab_app-network
+    external: true
+  # The shared speech service (internal, no way out). Used only with SPEECH_SERVICE_URL in .env.
+  speech:
+    name: speech
     external: true
 
 volumes:
