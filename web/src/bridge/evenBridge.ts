@@ -1592,7 +1592,7 @@ export function summarizeInputForDebug(input: AppInput | undefined): Record<stri
 }
 
 /** Keys of a debug note that look like they carry user content (names, titles, message text) are dropped. */
-const DEBUG_NOTE_BLOCKED_KEY = /name|title|text|body|transcript|caption|preview|phone|secret|hash|token|stack/i
+const DEBUG_NOTE_BLOCKED_KEY = /name|title|text|words|hints|sender|body|transcript|caption|preview|phone|secret|hash|token|stack/i
 
 /** Debug note data restricted to scalars under keys that do not look like user content; strings are capped. */
 export function sanitizeDebugNoteData(data: Record<string, unknown>): Record<string, unknown> {

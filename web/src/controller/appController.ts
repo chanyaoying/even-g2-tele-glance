@@ -15,6 +15,7 @@ import {
   hasIncomingChange, hasMessageChanges, idAtOrAfter, messageThreadKey, newestMessageId, normalizeMessagePage, oldestMessageId,
   THREAD_CACHE_LIMIT, ThreadStore, topicThreadId, windowNewestMessages,
 } from './threadStore'
+import { speechContext } from './speechContext'
 import { clearUnreadForThread, hasUnreadForThread } from './unreadState'
 
 export interface GlassesBridge {
@@ -1294,6 +1295,7 @@ export class TelegramAppController {
       startedAt: this.lastMessagePressAt,
     })
     void this.bridge.setAudioEnabled(true).catch(() => undefined)
+    void this.api.warmTranscription().catch(() => undefined)
     if (isTeleGlanceFixtureMode()) logRecordingEvent('start', { chatId: state.chat.id, topicId: state.topic?.id ?? null })
   }
 
@@ -1330,18 +1332,19 @@ export class TelegramAppController {
       return
     }
     const wav = pcmChunksToWav(state.chunks)
+    const context = speechContext(state)
     const transcribeOnce = async () => {
       await this.setState({ ...backToMessages(state), screen: 'sidebarTranscribing' as const })
       let transcript: string
       try {
         const startedAt = Date.now()
-        const result = await this.api.transcribe(wav, this.runtimeConfig.language)
+        const result = await this.api.transcribe(wav, this.runtimeConfig.language, context)
         transcript = result.text.trim()
         debugLog('transcribe', { ok: true, chars: transcript.length, durationMs: Date.now() - startedAt })
       } catch (error) {
         debugLog('transcribe', { ok: false, error: errorText(error) })
-        // The server rejects near-silent audio: that is "nothing heard", not a failure of the app.
-        if (error instanceof Error && /silent/i.test(error.message)) {
+        // Near-silent audio, or sound without words, is "nothing heard", not a failure of the app.
+        if (error instanceof Error && /silent|no speech/i.test(error.message)) {
           if (isTeleGlanceFixtureMode()) logRecordingEvent('transcribe.end', { transcript: '', rejected: true })
           await didntCatch()
           return

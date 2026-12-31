@@ -1,10 +1,11 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { TelegramAppController, type GlassesBridge } from '../src/controller/appController'
 import type { TelegramApi } from '../src/api'
+import { setDebugSink } from '../src/debugLog'
 import { ApiError, BACKEND_AUTH_REJECTED_MESSAGE, BACKEND_TIMEOUT_MESSAGE, BACKEND_UNREACHABLE_MESSAGE, OFFLINE_STATUS, SESSION_EXPIRED_MESSAGE } from '../src/api'
 import { MAX_RECORDING_BYTES } from '../src/audio/wav'
 import type { Chat, Folder, Message, Topic, TranscriptionResult } from '../src/types'
-import { anchorMessageId, screenModel, UPDATING_STATUS } from '../src/controller/model'
+import { anchorMessageId, DIDNT_CATCH_STATUS, screenModel, UPDATING_STATUS } from '../src/controller/model'
 import type { AppState, ScreenModel } from '../src/controller/model'
 import { PersistentCache } from '../src/cache/persistentCache'
 
@@ -837,6 +838,7 @@ describe('TelegramAppController', () => {
       sendMessage: vi.fn(async () => ({ id: 'new', sender: 'Me', text: 'x', sentAt: '2026-06-01T10:01:00Z' } as Message)),
       markRead: vi.fn(async () => undefined),
       transcribe: vi.fn(async () => ({ text: '' })),
+      warmTranscription: vi.fn(async () => undefined),
       subscribeUpdates: vi.fn(() => () => undefined),
     } as unknown as TelegramApi
     const controller = new TelegramAppController(api, fakeBridge())
@@ -1623,6 +1625,61 @@ describe('TelegramAppController', () => {
     expect(controller.snapshot).toMatchObject({ screen: 'sidebarConfirm', transcript: 'Held reply' })
   })
 
+  it('warms up the speech service when recording begins, and records on even if that never answers', async () => {
+    const api = fakeApi({ authorized: true, transcription: { text: 'Held reply' } })
+    vi.mocked(api.warmTranscription).mockImplementation(() => new Promise(() => undefined))
+    const controller = new TelegramAppController(api, fakeBridge(), 0)
+    await controller.init()
+    await controller.dispatch({ type: 'press' })
+    await flushAsync()
+    expect(api.warmTranscription).not.toHaveBeenCalled()
+
+    await controller.dispatch({ type: 'longPress' })
+    expect(api.warmTranscription).toHaveBeenCalledOnce()
+    await controller.dispatch({ type: 'audioChunk', pcm: speechLikePcm() })
+    await controller.dispatch({ type: 'longPressRelease' })
+    expect(controller.snapshot).toMatchObject({ screen: 'sidebarConfirm', transcript: 'Held reply' })
+  })
+
+  it('sends the open thread as context with the recording, and keeps it out of the debug log', async () => {
+    const logged: unknown[] = []
+    setDebugSink((note, data) => logged.push({ note, data }))
+    try {
+      const api = fakeApi({ authorized: true, transcription: { text: 'Held reply' } })
+      const controller = new TelegramAppController(api, fakeBridge(), 0)
+      await controller.init()
+      await controller.dispatch({ type: 'press' })
+      await flushAsync()
+      const open = controller.snapshot as { chat: { title: string }; messages: Message[] }
+      await controller.dispatch({ type: 'longPress' })
+      await controller.dispatch({ type: 'audioChunk', pcm: speechLikePcm() })
+      await controller.dispatch({ type: 'longPressRelease' })
+
+      const context = vi.mocked(api.transcribe).mock.calls[0][2]
+      const newest = open.messages[open.messages.length - 1]
+      expect(newest.text).toBeTruthy()
+      expect(context?.texts[0]).toBe(newest.text)
+      expect(context?.texts).toContain(open.chat.title)
+      expect(JSON.stringify(logged)).toContain('transcribe')
+      for (const text of context?.texts ?? []) expect(JSON.stringify(logged)).not.toContain(JSON.stringify(text).slice(1, -1))
+    } finally {
+      setDebugSink(undefined)
+    }
+  })
+
+  it('says "nothing heard", not "failed", when the backend heard no words', async () => {
+    const api = fakeApi({ authorized: true })
+    vi.mocked(api.transcribe).mockRejectedValueOnce(new Error('no speech detected in recording'))
+    const controller = new TelegramAppController(api, fakeBridge(), 0)
+    await controller.init()
+    await controller.dispatch({ type: 'press' })
+    await flushAsync()
+    await controller.dispatch({ type: 'longPress' })
+    await controller.dispatch({ type: 'audioChunk', pcm: speechLikePcm() })
+    await controller.dispatch({ type: 'longPressRelease' })
+    expect(controller.snapshot).toMatchObject({ screen: 'sidebar', focus: 'messages', status: DIDNT_CATCH_STATUS })
+  })
+
   it('a click reported around a hold does not stop the recording; a stray release is ignored', async () => {
     const api = fakeApi({ authorized: true, transcription: { text: 'x' } })
     const controller = new TelegramAppController(api, fakeBridge(), { messagePressDelayMs: 0 })
@@ -2335,6 +2392,7 @@ function fakeApi(options: { authorized: boolean; transcription?: TranscriptionRe
     })),
     markRead: vi.fn(async () => undefined),
     transcribe: vi.fn(async () => options.transcription ?? { text: '' }),
+    warmTranscription: vi.fn(async () => undefined),
     subscribeUpdates: vi.fn((onUpdate: (update: unknown) => void) => {
       fake._typingCallback = onUpdate
       return () => { fake._typingCallback = undefined }

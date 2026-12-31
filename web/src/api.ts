@@ -10,6 +10,7 @@ import type {
   Photo,
   SendMessageRequest,
   SendMessageResponse,
+  SpeechContext,
   Topic,
   TelegramUpdate,
   TelegramTypingUpdate,
@@ -33,7 +34,10 @@ export interface TelegramApi {
   getPhoto(chatId: Id, messageId: Id): Promise<Photo>
   sendMessage(chatId: Id, request: SendMessageRequest): Promise<Message>
   markRead(chatId: Id, request: MarkReadRequest): Promise<void>
-  transcribe(wav: Blob, language?: string): Promise<TranscriptionResult>
+  /** `context` goes to the user's own backend only, encrypted; never to a custom STT server. */
+  transcribe(wav: Blob, language?: string, context?: SpeechContext): Promise<TranscriptionResult>
+  /** A recording has begun: let the backend get its speech model ready. Never fails and never holds anything up. */
+  warmTranscription(): Promise<void>
   /**
    * Keep the live update stream open. `onError` fires on every drop (the stream then retries, unless the error
    * cannot fix itself, such as a 401), `onReconnect` when it comes back after a drop, `onOpen` on every connect.
@@ -94,6 +98,7 @@ export const BACKEND_AUTH_REJECTED_MESSAGE = 'Backend rejected auth'
 export const ERROR_CODE_HEADER = 'X-TeleGlance-Error'
 const DEFAULT_REQUEST_TIMEOUT_MS = 15_000
 const SEND_REQUEST_TIMEOUT_MS = 20_000
+const WARM_TRANSCRIPTION_PATH = '/api/transcribe/warm'
 const TRANSCRIBE_REQUEST_TIMEOUT_MS = 60_000
 /** Picture downloads share the backend's Telegram connection and have taken 13-36 s; give them room. */
 const PHOTO_REQUEST_TIMEOUT_MS = 45_000
@@ -265,13 +270,33 @@ export class HttpTelegramApi implements TelegramApi {
     })
   }
 
-  async transcribe(wav: Blob, language?: string): Promise<TranscriptionResult> {
+  async transcribe(wav: Blob, language?: string, context?: SpeechContext): Promise<TranscriptionResult> {
     const form = new FormData()
     form.append('audio', wav, 'reply.wav')
     if (language) form.append('language', language)
     const sttBaseUrl = this.sttBaseUrl()
-    return this.request('/api/transcribe', { method: 'POST', body: form }, sttBaseUrl, sttBaseUrl === this.baseUrl)
+    const ownBackend = sttBaseUrl === this.baseUrl
+    const sharedSecret = this.getEffectiveSharedSecret()
+    // The upload itself is only guarded by the auth header, so the context is sealed like a JSON request body.
+    // Backends from before this field ignore it.
+    if (ownBackend && sharedSecret && context?.texts.length) {
+      form.append('context', await encryptJsonPayload(JSON.stringify({ texts: context.texts }), sharedSecret))
+    }
+    return this.request('/api/transcribe', { method: 'POST', body: form }, sttBaseUrl, ownBackend)
   }
+
+  private warmUnsupported = false
+
+  async warmTranscription(): Promise<void> {
+    if (this.warmUnsupported || this.sttBaseUrl() !== this.baseUrl) return
+    try {
+      await this.requestInner(WARM_TRANSCRIPTION_PATH, { method: 'POST' })
+    } catch (error) {
+      // A backend from before this route: don't ask again. Anything else shows up when the recording is sent.
+      if (error instanceof ApiError && (error.status === 404 || error.status === 405)) this.warmUnsupported = true
+    }
+  }
+
   subscribeUpdates(onUpdate: (update: TelegramUpdate | TelegramTypingUpdate) => void, onError?: (error: Event | Error) => void, onReconnect?: () => void, onOpen?: () => void) {
     if (typeof fetch === 'undefined' || typeof AbortController === 'undefined') return () => undefined
     const controller = new AbortController()
@@ -388,7 +413,8 @@ export class HttpTelegramApi implements TelegramApi {
     if (ownBackend) this.assertBackendNotBackedOff(path)
     // A slow or failing picture says little about the rest of the backend: it must not make the chat list
     // "Server busy", so picture results never move the failure streak or the backoff.
-    const countsForBackoff = ownBackend && !isPhotoPath(path)
+    // The same goes for the warm-up hint.
+    const countsForBackoff = ownBackend && !isPhotoPath(path) && path !== WARM_TRANSCRIPTION_PATH
     const headers = await this.withTelegramHeaders(init.headers, includeTelegramAuth)
     const requestInit = await this.withEncryptedJsonBody(init, headers, includeTelegramAuth)
     const controller = new AbortController()

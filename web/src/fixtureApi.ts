@@ -1,5 +1,5 @@
 import type { ListChatsOptions, TelegramApi } from './api'
-import type { Chat, Folder, Id, Message, Photo, TelegramTypingUpdate, TelegramUpdate, Topic, TranscriptionResult } from './types'
+import type { Chat, Folder, Id, Message, Photo, SpeechContext, TelegramTypingUpdate, TelegramUpdate, Topic, TranscriptionResult } from './types'
 import { getFixtureTestOverrides } from './testMode'
 
 const fixtureChats: Chat[] = [
@@ -307,7 +307,7 @@ export class FixtureTelegramApi implements TelegramApi {
     return undefined
   }
 
-  async transcribe(_wav?: Blob, _language?: string): Promise<TranscriptionResult> {
+  async transcribe(_wav?: Blob, _language?: string, _context?: SpeechContext): Promise<TranscriptionResult> {
     await fixtureDelay(20)
     if (this.nextTranscript !== null) {
       const text = this.nextTranscript
@@ -315,6 +315,10 @@ export class FixtureTelegramApi implements TelegramApi {
       return { text }
     }
     return { text: 'Fixture transcript' }
+  }
+
+  async warmTranscription() {
+    return undefined
   }
 
   subscribeUpdates(onUpdate: (update: TelegramUpdate | TelegramTypingUpdate) => void) {

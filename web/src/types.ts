@@ -108,6 +108,9 @@ export type SendMessageResponse = {
   status: 'sent'
 }
 
+/** Text from the open thread, nearest first: helps the backend's speech service to spell names and rare words. */
+export type SpeechContext = { texts: string[] }
+
 export type TranscriptionResult = {
   text: string
   language?: string

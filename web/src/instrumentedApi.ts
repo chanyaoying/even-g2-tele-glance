@@ -9,6 +9,7 @@ import type {
   PhoneAuthStatus,
   Photo,
   SendMessageRequest,
+  SpeechContext,
   TelegramTypingUpdate,
   TelegramUpdate,
   Topic,
@@ -68,8 +69,13 @@ export class InstrumentedTelegramApi implements TelegramApi {
     return this.wrap('markRead', { chatId, request }, () => this.inner.markRead(chatId, request))
   }
 
-  async transcribe(wav: Blob, language?: string): Promise<TranscriptionResult> {
-    return this.wrap('transcribe', { size: wav.size, language }, () => this.inner.transcribe(wav, language))
+  async transcribe(wav: Blob, language?: string, context?: SpeechContext): Promise<TranscriptionResult> {
+    // Only how many context texts there are: they are other people's messages.
+    return this.wrap('transcribe', { size: wav.size, language, contextCount: context?.texts.length ?? 0 }, () => this.inner.transcribe(wav, language, context))
+  }
+
+  async warmTranscription(): Promise<void> {
+    return this.wrap('warmTranscription', undefined, () => this.inner.warmTranscription())
   }
 
   subscribeUpdates(onUpdate: (update: TelegramUpdate | TelegramTypingUpdate) => void, onError?: (error: Event | Error) => void, onReconnect?: () => void, onOpen?: () => void): () => void {
