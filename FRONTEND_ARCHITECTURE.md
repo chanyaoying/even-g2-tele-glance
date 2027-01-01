@@ -113,7 +113,13 @@ The frontend intentionally uses `fetch` streaming instead of browser `EventSourc
 
 ## Folders
 
-Telegram chat folders load after the chat list and never block it. With folders, double press on the chat list opens a folder picker (All chats, each folder, Sleep); the chat-list title shows the folder and its position. Each folder's first page is warmed in the background while input is quiet, and loaded folder pages are kept so switching back is instant.
+Telegram chat folders load after the chat list and never block it. With folders, double press on the chat list opens a folder picker (All chats, each folder, Sleep); the chat-list title shows the folder and its position. A folder's chats are fetched when it is opened, and kept so switching back is instant.
+
+## Staying in step with the glasses
+
+The link to the glasses takes one thing at a time and can get stuck for many seconds: pages are then refused or never answered. `EvenHubGlassesBridge` remembers the screen that should be showing and sends it again, with growing pauses (1 to 15 s), until the glasses take it; a gesture tries again at once. Text and pictures are only sent to a page the glasses have accepted, and after a picture got stuck, pictures rest for 30 s and longer. After three failed tries the phone page says that the glasses are not answering. `web/test/stuckLink.test.ts` plays such links.
+
+Scrolling a chat updates the text at the first swipe; what is swiped while an update is under way goes out as one update with the newest place. Swipes of the same direction within 500 ms move half a screen, within 250 ms a whole one (`scrollOffsetByRows`), and never skip a message.
 
 ## Hardware Notes
 

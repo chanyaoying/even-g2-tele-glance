@@ -206,8 +206,10 @@ export class TelegramAppController {
   private lastSwipeType: AppInput['type'] | undefined
   /** How many text rows the swipe being handled moves by, from how quickly it followed the one before. */
   private swipeRows = 1
-  /** A recording whose transcription failed: a press in its chat tries it again. */
-  private failedSpeech: { threadKey: string; again: () => Promise<void> } | undefined
+  /** Per chat, a recording that was not transcribed or words that were not sent: a press in that chat tries again. */
+  private unfinished = new Map<string, { status: string; again: (here: Extract<AppState, { screen: 'sidebar'; focus: 'messages' }>) => Promise<void> }>()
+  /** Settles when the send under way is over, so that a second reply can wait its turn. */
+  private sendDone: Promise<void> = Promise.resolve()
   // Whether the most recent native render sent a visible `panelBox` container to the
   // glasses. The partial-render path only updates `panelBox` content, not its
   // position/size/border, so a box→no-box transition must trigger a full rebuild to
@@ -273,7 +275,8 @@ export class TelegramAppController {
   }
 
   private model(state: AppState): ScreenModel {
-    const model = screenModel(state, { nativeLists: this.nativeLists(), hasMoreChats: this.chatsHasMore })
+    const retryStatus = state.screen === 'sidebar' && state.focus === 'messages' ? this.unfinished.get(messageThreadKey(state))?.status : undefined
+    const model = screenModel(state, { nativeLists: this.nativeLists(), hasMoreChats: this.chatsHasMore, retryStatus })
     if (model.kind !== 'sidebar' || !model.nativeList) return model
     return { ...model, nativeList: { ...model.nativeList, page: this.nativeListPage } }
   }
@@ -357,7 +360,7 @@ export class TelegramAppController {
     const ctx = sidebarContext(state)
     // The phone keeps its draft unless this resolves, so a send that did not happen must throw.
     if (this.sendInFlight) throw new Error(getLocale().phoneSendSkipped)
-    this.sendInFlight = true
+    const finishSend = this.startSend()
     let sent: Message
     try {
       sent = await this.sendWithDuplicateCheck(thread, trimmed)
@@ -372,7 +375,7 @@ export class TelegramAppController {
       }
       throw error
     } finally {
-      this.sendInFlight = false
+      finishSend()
     }
     await this.run(async () => {
       const refreshed = await this.refreshLatestMessages(thread).catch(() => [])
@@ -1078,10 +1081,10 @@ export class TelegramAppController {
       await this.startRecordingFromMessages(state, sidebarContext(state))
       return
     }
-    if (input.type === 'press' && this.failedSpeech?.threadKey === messageThreadKey(state)) {
-      const { again } = this.failedSpeech
-      this.failedSpeech = undefined
-      await again()
+    const unfinished = input.type === 'press' ? this.unfinished.get(messageThreadKey(state)) : undefined
+    if (unfinished) {
+      this.unfinished.delete(messageThreadKey(state))
+      await unfinished.again({ ...state, status: undefined })
       return
     }
     // Recording is hold-to-record only. The simulator fixture harness cannot hold, so it keeps tap-to-record.
@@ -1315,7 +1318,7 @@ export class TelegramAppController {
   ) {
     this.lastMessagePressAt = Date.now()
     this.recordedBytes = 0
-    this.failedSpeech = undefined
+    this.unfinished.delete(messageThreadKey(state))
     await this.setState({
       screen: 'sidebarRecording', focus: 'messages',
       chats: ctx.chats, selectedChatIndex: ctx.selectedChatIndex,
@@ -1361,18 +1364,19 @@ export class TelegramAppController {
       logRecordingEvent('transcribe.start', { chunks: state.chunks.length })
     }
     void this.bridge.setAudioEnabled(false).catch(() => undefined)
-    const didntCatch = () => this.setState(backToMessages(state, { status: DIDNT_CATCH_STATUS }))
     if (!hasRecordableAudio(state.chunks)) {
       debugLog('record.unusable', { chunks: state.chunks.length })
       if (isTeleGlanceFixtureMode()) logRecordingEvent('transcribe.end', { transcript: '', rejected: true })
-      await didntCatch()
+      await this.setState(backToMessages(state, { status: DIDNT_CATCH_STATUS }))
       return
     }
     const wav = pcmChunksToWav(state.chunks)
     const context = speechContext(state)
-    const transcribeOnce = async () => {
+    // `here` is the chat as it is now: on a retry it may hold messages that came after the recording.
+    const transcribeFrom = async (here: Parameters<typeof backToMessages>[0]) => {
+      const didntCatch = () => this.setState(backToMessages(here, { status: DIDNT_CATCH_STATUS }))
       const run = ++this.speechRun
-      await this.setState({ ...backToMessages(state), screen: 'sidebarTranscribing' as const })
+      await this.setState({ ...backToMessages(here), screen: 'sidebarTranscribing' as const })
       let transcript: string
       try {
         const startedAt = Date.now()
@@ -1390,8 +1394,8 @@ export class TelegramAppController {
           return
         }
         // Any other failure also returns to the thread with a short status, and keeps the recording for a press there.
-        this.failedSpeech = { threadKey: messageThreadKey(state), again: transcribeOnce }
-        await this.setState(backToMessages(state, { status: TRANSCRIBE_FAILED_STATUS }))
+        this.unfinished.set(messageThreadKey(state), { status: TRANSCRIBE_FAILED_STATUS, again: transcribeFrom })
+        await this.setState(backToMessages(here, { status: TRANSCRIBE_FAILED_STATUS }))
         return
       }
       if (isTeleGlanceFixtureMode()) logRecordingEvent('transcribe.end', { transcript })
@@ -1400,13 +1404,13 @@ export class TelegramAppController {
         return
       }
       await this.setState({
-        ...backToMessages(state),
+        ...backToMessages(here),
         screen: 'sidebarConfirm' as const,
         transcript,
         selectedIndex: 0,
       })
     }
-    await this.run(transcribeOnce, backToMessages(state), transcribeOnce)
+    await this.run(() => transcribeFrom(state), backToMessages(state), () => transcribeFrom(state))
   }
 
   private async handleSidebarConfirm(
@@ -1427,12 +1431,13 @@ export class TelegramAppController {
       return
     }
 
-    // A second press while the send is in flight must never send the same reply twice.
-    if (this.sendInFlight) return
-    this.sendInFlight = true
     const run = ++this.speechRun
+    // Leaving this screen at once is what keeps a second press from sending the same reply twice.
+    await this.setState({ ...backToMessages(state), screen: 'sidebarSending' as const, transcript: state.transcript })
+    // Another reply may still be on its way: this one goes after it.
+    while (this.sendInFlight) await this.sendDone
+    const finishSend = this.startSend()
     try {
-      await this.setState({ ...backToMessages(state), screen: 'sidebarSending' as const, transcript: state.transcript })
       if (isTeleGlanceFixtureMode()) logRecordingEvent('confirm', { selected: 'send', transcript: state.transcript })
       if (isTeleGlanceFixtureMode()) logRecordingEvent('send.start', { chatId: state.chat.id, topicId: state.topic?.id ?? null, transcript: state.transcript })
       let sent: Message
@@ -1442,9 +1447,12 @@ export class TelegramAppController {
         // What was said must not be lost: ask again with the same words, also if the user had already left this
         // screen for the thread. The duplicate guard keeps a retry from sending twice.
         debugLog('send', { ok: false, error: errorText(error) })
-        if (run === this.speechRun || this.isShowingThread(state)) {
-          await this.setState({ ...backToMessages(state), screen: 'sidebarConfirm' as const, transcript: state.transcript, selectedIndex: 0, sendError: SEND_FAILED_STATUS })
-        }
+        const askAgain = (here: Parameters<typeof backToMessages>[0]) =>
+          this.setState({ ...backToMessages(here), screen: 'sidebarConfirm' as const, transcript: state.transcript, selectedIndex: 0, sendError: SEND_FAILED_STATUS })
+        if (run === this.speechRun) await askAgain(state)
+        else if (this.isShowingThread(state)) await askAgain(this.state as Extract<AppState, { screen: 'sidebar'; focus: 'messages' }>)
+        // The user is elsewhere: the words wait in their chat.
+        else this.unfinished.set(messageThreadKey(state), { status: SEND_FAILED_STATUS, again: askAgain })
         return
       }
       if (run !== this.speechRun) {
@@ -1456,6 +1464,10 @@ export class TelegramAppController {
         const messages = refreshed.some((message) => String(message.id) === String(sent.id))
           ? refreshed
           : normalizeMessagePage([...refreshed, sent])
+        if (run !== this.speechRun) {
+          void this.refreshAfterSend(state, sent)
+          return
+        }
         await this.setState(backToMessages(state, {
           messages,
           cursor: oldestMessageId(messages),
@@ -1468,7 +1480,17 @@ export class TelegramAppController {
         void this.refreshAfterSend(state, sent)
       }, state)
     } finally {
+      finishSend()
+    }
+  }
+
+  private startSend(): () => void {
+    this.sendInFlight = true
+    let done: () => void = () => undefined
+    this.sendDone = new Promise((resolve) => { done = resolve })
+    return () => {
       this.sendInFlight = false
+      done()
     }
   }
 
@@ -2015,8 +2037,11 @@ export class TelegramAppController {
   /** New messages arrived while reading above the bottom: keep the same message in view instead of jumping. */
   private keepPlace(state: Extract<AppState, { screen: 'sidebar'; focus: 'messages' }>, next: Message[]) {
     const anchor = anchorMessageId(state.messages, state.scrollOffset ?? 0)
-    const offset = anchor === undefined ? undefined : offsetForAnchorMessage(next, anchor)
-    return offset ?? state.scrollOffset ?? 0
+    const was = anchor === undefined ? undefined : offsetForAnchorMessage(state.messages, anchor)
+    const now = anchor === undefined ? undefined : offsetForAnchorMessage(next, anchor)
+    if (was === undefined || now === undefined) return state.scrollOffset ?? 0
+    // A long message takes several steps: stay at the same part of it.
+    return Math.max(0, Math.min(maxScrollOffset(next), now + (state.scrollOffset ?? 0) - was))
   }
 
   private async openMessages(chat: Chat, topic: Topic | undefined, previous: RecoverableState, requestId = ++this.openRequestId) {
@@ -2243,7 +2268,7 @@ export class TelegramAppController {
       status: nextOffset === 0 ? undefined : 'Newer messages',
     }
     // Reaching the newest message is what marks the thread read.
-    if (nextOffset === 0) await this.setStateWithVisibleRead(next, state.chat, state.topic, messages)
+    if (nextOffset === 0) await this.setStateWithVisibleRead(next, state.chat, state.topic, messages, { forceAck: true })
     else await this.setState(next)
     this.maybePrefetchOlder()
   }
@@ -2300,6 +2325,9 @@ export class TelegramAppController {
           isNewestPage: true,
           scrollOffset: 0,
         })
+      } else if (current.screen === 'sidebar' && current.focus === 'messages' && (current.scrollOffset ?? 0) > 0) {
+        // Already reading further up: add what is new and stay there.
+        await this.applyIncomingMessages([...refreshed, sent], requestedThreadKey)
       } else if (current.screen === 'sidebar' && current.focus === 'messages') {
         const messages = hasSent ? refreshed : normalizeMessagePage([...refreshed, sent])
         await this.setState({
@@ -2691,6 +2719,8 @@ export class TelegramAppController {
       state = { ...state, typing: prev.typing }
     }
     this.state = state
+    // A page still waiting to be drawn must not put an older screen over this one.
+    if (this.pendingRenderState) this.pendingRenderState = state
     if (state.screen !== 'sidebar' || state.focus !== 'messages') {
       this.cancelTypingTimer()
 

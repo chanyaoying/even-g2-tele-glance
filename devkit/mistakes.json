@@ -120,6 +120,114 @@
    "tests": [
     "web/test/controller.test.ts::asks for a folder only when it is opened, and keeps it after that"
    ]
+  },
+  {
+   "what": "Left right after Send, the user was pulled back into the chat",
+   "date": "2027-01-02",
+   "foundBy": "reviewer",
+   "guard": "test",
+   "tests": [
+    "web/test/controller.test.ts::is not pulled back into a chat left while the refresh after a send was running"
+   ]
+  },
+  {
+   "what": "Words of a failed send were lost once the user had left the chat",
+   "date": "2027-01-02",
+   "foundBy": "reviewer",
+   "guard": "test",
+   "tests": [
+    "web/test/controller.test.ts::keeps the words of a failed send for when the chat is opened again"
+   ]
+  },
+  {
+   "what": "Send did nothing while another reply was still on its way",
+   "date": "2027-01-02",
+   "foundBy": "reviewer",
+   "guard": "test",
+   "tests": [
+    "web/test/controller.test.ts::sends a second reply after the first one is through, and keeps the first one if it failed"
+   ]
+  },
+  {
+   "what": "After a send, a reader of older messages was thrown to the newest",
+   "date": "2027-01-02",
+   "foundBy": "reviewer",
+   "guard": "test",
+   "tests": [
+    "web/test/controller.test.ts::stays with a reader of older messages after a send"
+   ]
+  },
+  {
+   "what": "A message that came while reading further up stayed unread for ever",
+   "date": "2027-01-02",
+   "foundBy": "reviewer",
+   "guard": "test",
+   "tests": [
+    "web/test/controller.test.ts::marks a message read that came while reading further up, once the bottom is reached"
+   ]
+  },
+  {
+   "what": "A new message moved the view inside a long one",
+   "date": "2027-01-02",
+   "foundBy": "reviewer",
+   "guard": "test",
+   "tests": [
+    "web/test/controller.test.ts::stays at the same part of a long message when a new one arrives"
+   ]
+  },
+  {
+   "what": "Trying a transcription again brought back an old copy of the chat",
+   "date": "2027-01-02",
+   "foundBy": "reviewer",
+   "guard": "test",
+   "tests": [
+    "web/test/controller.test.ts::keeps messages that came since when a transcription is tried again"
+   ]
+  },
+  {
+   "what": "A typing notice in a topic counted for the General topic",
+   "date": "2027-01-02",
+   "foundBy": "reviewer",
+   "guard": "test",
+   "tests": [
+    "tests/backend/test_telegram_normalization.py::test_a_typing_notice_names_its_topic"
+   ]
+  },
+  {
+   "what": "After a redraw the picture was missing",
+   "date": "2027-01-02",
+   "foundBy": "reviewer",
+   "guard": "test",
+   "tests": [
+    "web/test/stuckLink.test.ts::the picture comes back after a redraw for failed texts"
+   ]
+  },
+  {
+   "what": "After one refused start the glasses could stay empty",
+   "date": "2027-01-02",
+   "foundBy": "reviewer",
+   "guard": "test",
+   "tests": [
+    "web/test/stuckLink.test.ts::starts the first page again after a refused start, also when the host refuses everything else"
+   ]
+  },
+  {
+   "what": "A page taken slowly was sent again and again",
+   "date": "2027-01-02",
+   "foundBy": "reviewer",
+   "guard": "test",
+   "tests": [
+    "web/test/stuckLink.test.ts::takes a late yes for an answer instead of sending the same page for ever"
+   ]
+  },
+  {
+   "what": "An older page waiting to be drawn covered the newer screen, so Loading stayed",
+   "date": "2027-01-02",
+   "foundBy": "reviewer",
+   "guard": "test",
+   "tests": [
+    "web/test/screenOrder.test.ts::ends on the newest screen, whatever is pressed while a picture is being sent"
+   ]
   }
  ]
 }

@@ -342,6 +342,8 @@ def normalize_chat_action(event: Any, user_override: Any = None) -> Optional[Typ
         user_name = f"User {user_id}" if user_id is not None else "Someone"
     chat_id = getattr(event, "chat_id", None)
     topic_id = _chat_action_topic_id(action)
+    if topic_id is None:  # Telegram's own typing notice names the topic here
+        topic_id = getattr(getattr(event, "original_update", None), "top_msg_id", None)
 
     return TypingUpdate(
         chat_id=chat_id,

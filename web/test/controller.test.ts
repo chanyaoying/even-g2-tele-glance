@@ -1945,7 +1945,7 @@ describe('TelegramAppController', () => {
     await controller.dispatch({ type: 'audioChunk', pcm: speechLikePcm() })
     await controller.dispatch({ type: 'longPressRelease' })
     await flushAsync()
-    expect((screenModel(controller.snapshot) as { panelFooter: string }).panelFooter).toContain('Press to retry')
+    expect(shownFooter(controller)).toContain('Press to retry')
     await new Promise((resolve) => setTimeout(resolve, 400)) // past the guard for a click that comes with a hold
     await controller.dispatch({ type: 'press' })
     await flushAsync()
@@ -2617,6 +2617,11 @@ function messagePanelBody(state: AppState) {
 
 function latestMessageCallCount(api: TelegramApi) {
   return vi.mocked(api.listMessages).mock.calls.filter(([, request]) => request?.beforeId === undefined).length
+}
+
+/** The bottom line as the glasses get it. */
+function shownFooter(controller: TelegramAppController) {
+  return (controller as unknown as { model: (state: AppState) => { panelFooter: string } }).model(controller.snapshot).panelFooter
 }
 
 function flushAsync() {
@@ -3620,5 +3625,110 @@ describe('native (firmware-drawn) chat and topic lists', () => {
     expect(lastFullModel(bridge).panelBody).toContain('> Chat 0')
     await controller.dispatch({ type: 'swipeDown' })
     expect(controller.snapshot).toMatchObject({ focus: 'chats', selectedChatIndex: 1 })
+  })
+})
+
+describe('found by review on 2 Jan 2027', () => {
+  const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
+  const msgs = (a:number,n:number):Message[] => Array.from({length:n},(_,k)=>({id:String(a+k),sender:'Ann',text:`message ${a+k}`,sentAt:'2026-05-29T10:00:00Z'}))
+  const two: Chat[] = [{id:'1',title:'Alice',kind:'user'},{id:'3',title:'Ops',kind:'group'}]
+  const hold = async (c: TelegramAppController) => {
+    await c.dispatch({type:'longPress'}); await c.dispatch({type:'audioChunk',pcm:speechLikePcm()}); await c.dispatch({type:'longPressRelease'}); await flushAsync()
+  }
+  it('is not pulled back into a chat left while the refresh after a send was running', async () => {
+    const api = fakeApi({authorized:true,chats:two,transcription:{text:'Hello'}})
+    const c = new TelegramAppController(api, fakeBridge(), 0)
+    await c.init(); await c.dispatch({type:'press'}); await hold(c)
+    const slow = deferred<Message[]>()
+    vi.mocked(api.listMessages).mockImplementation(async (id:any)=> String(id)==='1' ? slow.promise : msgs(500,3))
+    const sending = c.dispatch({type:'press'}); await flushAsync()
+    expect(c.snapshot.screen).toBe('sidebarSending')
+    await c.dispatch({type:'doublePress'}); await c.dispatch({type:'doublePress'})
+    await c.dispatch({type:'swipeDown'}); await c.dispatch({type:'press'}); await flushAsync()
+    expect(c.snapshot).toMatchObject({focus:'messages',chat:{id:'3'}})
+    slow.resolve(msgs(100,3)); await sending; await flushAsync()
+    expect(c.snapshot).toMatchObject({focus:'messages',chat:{id:'3'}})
+    c.dispose()
+  })
+  it('keeps the words of a failed send for when the chat is opened again', async () => {
+    const api = fakeApi({authorized:true,chats:two,transcription:{text:'Hello'}})
+    let fail:()=>void=()=>{}
+    vi.mocked(api.sendMessage).mockReturnValueOnce(new Promise((_,r)=>{fail=()=>r(new Error('gone'))}))
+    const c = new TelegramAppController(api, fakeBridge(), 0)
+    await c.init(); await c.dispatch({type:'press'}); await hold(c)
+    const sending = c.dispatch({type:'press'}); await flushAsync()
+    await c.dispatch({type:'doublePress'}); await c.dispatch({type:'doublePress'})
+    fail(); await sending; await flushAsync()
+    await c.dispatch({type:'press'}); await flushAsync()
+    expect(shownFooter(c)).toContain('Send failed | Press to retry')
+    await sleep(400); await c.dispatch({type:'press'}); await flushAsync()
+    expect(c.snapshot).toMatchObject({ screen: 'sidebarConfirm', transcript: 'Hello', sendError: 'Send failed' })
+    c.dispose()
+  })
+  it('sends a second reply after the first one is through, and keeps the first one if it failed', async () => {
+    const api = fakeApi({authorized:true,chats:two,transcription:{text:'Hello'}})
+    let fail:()=>void=()=>{}
+    vi.mocked(api.sendMessage).mockReturnValueOnce(new Promise((_,r)=>{fail=()=>r(new Error('gone'))}))
+    const c = new TelegramAppController(api, fakeBridge(), 0)
+    await c.init(); await c.dispatch({type:'press'}); await hold(c)
+    const sending = c.dispatch({type:'press'}); await flushAsync()
+    await c.dispatch({type:'doublePress'})
+    vi.mocked(api.transcribe).mockResolvedValueOnce({text:'Second'} as any)
+    await hold(c)
+    expect(c.snapshot).toMatchObject({screen:'sidebarConfirm',transcript:'Second'})
+    const second = c.dispatch({type:'press'}); await flushAsync()
+    fail(); await sending; await second; await flushAsync()
+    expect(vi.mocked(api.sendMessage).mock.calls.map(([, request]) => request.text)).toEqual(['Hello', 'Second'])
+    expect(shownFooter(c)).toContain('Send failed | Press to retry')
+    c.dispose()
+  })
+  it('stays with a reader of older messages after a send', async () => {
+    const api = fakeApi({authorized:true,chats:two,transcription:{text:'Hello'},latestMessages:()=>msgs(100,8),olderMessages:()=>msgs(60,24)})
+    const c = new TelegramAppController(api, fakeBridge(), 0)
+    await c.init(); await c.dispatch({type:'press'}); await hold(c)
+    await c.dispatch({type:'press'}); await flushAsync(); await flushAsync()
+    expect(c.snapshot).toMatchObject({focus:'messages'})
+    for (let i=0;i<4;i++) { await c.dispatch({type:'swipeUp'}); await flushAsync() }
+    const before=(c.snapshot as any).scrollOffset; expect(before).toBeGreaterThan(0)
+    await sleep(1300)
+    expect((c.snapshot as any).scrollOffset).toBeGreaterThanOrEqual(before)
+    c.dispose()
+  }, 10000)
+  it('marks a message read that came while reading further up, once the bottom is reached', async () => {
+    const api = fakeApi({authorized:true,chats:two,latestMessages:()=>msgs(100,8)})
+    const c = new TelegramAppController(api, fakeBridge(), 0)
+    await c.init(); await c.dispatch({type:'press'}); await flushAsync()
+    await c.dispatch({type:'swipeUp'}); clearInputQuiet(c)
+    await c.handleTelegramUpdate({type:'message',chatId:'1',topicId:null,message:{id:'200',sender:'Ann',text:'new',sentAt:'2026-05-29T11:00:00Z'}} as any)
+    for (let i=0;i<4;i++) await c.dispatch({type:'swipeDown'})
+    expect((c.snapshot as any).scrollOffset).toBe(0)
+    clearInputQuiet(c); flushReadAcks(c)
+    await sleep(1100)
+    expect(JSON.stringify(vi.mocked(api.markRead).mock.calls)).toContain('200')
+    c.dispose()
+  })
+  it('stays at the same part of a long message when a new one arrives', async () => {
+    const long:Message={id:'150',sender:'Ann',text:Array.from({length:40},(_,i)=>`line ${i}`).join('\n'),sentAt:'2026-05-29T10:00:00Z'}
+    const api = fakeApi({authorized:true,chats:two,latestMessages:()=>[...msgs(100,3),long]})
+    const c = new TelegramAppController(api, fakeBridge(), 0)
+    await c.init(); await c.dispatch({type:'press'}); await flushAsync()
+    for (let i=0;i<4;i++){ await sleep(510); await c.dispatch({type:'swipeUp'}) }
+    const body=()=> (screenModel(c.snapshot) as any).panelBody as string
+    const before=body(); clearInputQuiet(c)
+    await c.handleTelegramUpdate({type:'message',chatId:'1',topicId:null,message:{id:'200',sender:'Ann',text:'new',sentAt:'2026-05-29T11:00:00Z'}} as any)
+    expect(body()).toBe(before)
+    c.dispose()
+  }, 10000)
+  it('keeps messages that came since when a transcription is tried again', async () => {
+    const api = fakeApi({authorized:true,chats:two,transcription:{text:'x'},latestMessages:()=>msgs(100,3)})
+    vi.mocked(api.transcribe).mockRejectedValueOnce(new Error('crash'))
+    const c = new TelegramAppController(api, fakeBridge(), 0)
+    await c.init(); await c.dispatch({type:'press'}); await hold(c); clearInputQuiet(c)
+    await c.handleTelegramUpdate({type:'message',chatId:'1',topicId:null,message:{id:'200',sender:'Ann',text:'brandnew',sentAt:'2026-05-29T11:00:00Z'}} as any)
+    expect(JSON.stringify(c.snapshot)).toContain('brandnew')
+    await sleep(400); await c.dispatch({type:'press'}); await flushAsync(); await c.dispatch({type:'doublePress'})
+    expect(c.snapshot).toMatchObject({focus:'messages'})
+    expect(JSON.stringify(c.snapshot)).toContain('brandnew')
+    c.dispose()
   })
 })

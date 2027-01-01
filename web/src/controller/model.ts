@@ -164,6 +164,8 @@ export function nativeListWindow(total: number, start: number, hasMore: boolean)
 }
 
 export type ScreenModelOptions = {
+  /** What went wrong in this chat and can be tried again with a press. */
+  retryStatus?: string
   /** Draw the chat and topic lists as native lists (the bridge supports them). */
   nativeLists?: boolean
   /** The chat list has more chats on the server than are loaded. */
@@ -402,7 +404,7 @@ export function screenModel(state: AppState, options: ScreenModelOptions = {}): 
             // the chats list footer at line 139 for consistency.
             panelFooter: state.typing
               ? typingFooter(state.typing.userName, l.typingSuffix)
-              : footerText(state.status, state.status === TRANSCRIBE_FAILED_STATUS ? l.bodyPressToRetry : scrollControls(state.scrollOffset ?? 0)),
+              : options.retryStatus ? footerText(options.retryStatus, l.bodyPressToRetry) : footerText(state.status, scrollControls(state.scrollOffset ?? 0)),
             panelBox: loadingBody ? undefined : msg.box,
             panelImage: loadingBody || !msg.imageMessageId
               ? undefined

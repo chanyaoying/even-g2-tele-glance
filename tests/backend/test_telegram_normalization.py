@@ -763,3 +763,16 @@ def test_the_still_of_a_gif_is_downloaded_not_the_gif():
     photo = asyncio.run(_photo_service(client).get_photo(1, 60))
     assert client.thumb == "m"
     assert (photo.width, photo.height) == (288, 120)
+
+
+def test_a_typing_notice_names_its_topic():
+    from telethon import events, types
+
+    def typing(topic):
+        update = types.UpdateChannelUserTyping(channel_id=5, from_id=types.PeerUser(7), action=types.SendMessageTypingAction(), top_msg_id=topic)
+        event = events.UserUpdate.build(update)
+        event.original_update = update  # as Telethon's dispatcher does
+        return normalize_chat_action(event, "Ann").topic_id
+
+    assert typing(30) == 30
+    assert typing(None) is None

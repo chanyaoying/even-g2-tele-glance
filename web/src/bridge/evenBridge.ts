@@ -429,6 +429,8 @@ export class EvenHubGlassesBridge implements GlassesBridge {
             // The host answers `false` when it refuses a page. Ignoring that left the glasses on the previous
             // screen while the phone moved on.
             if (accepted === false) {
+              // Refused before any page was ever there: the next try must be a startup call again.
+              if (!this.hasRendered && flight === this.flight) this.startupFailed()
               this.pageFailed(model, flight, generation, { method: 'rebuildPageContainer', result: 'false', slow: durationMs >= TIMEOUT_REFUSAL_MS, native })
               return
             }
@@ -499,7 +501,13 @@ export class EvenHubGlassesBridge implements GlassesBridge {
 
   /** The glasses took a page. False when it is not the one in flight: an old page must not end the wait for a new one. */
   private pageAccepted(model: ScreenModel, flight: number, native: boolean): boolean {
-    if (flight !== this.flight || !this.rebuildInFlight || this.disposed) {
+    // Slow but taken, and still the screen to show: no need to send it again.
+    const late = flight === this.flight && !this.rebuildInFlight && this.outOfStep && model === this.wanted
+    if (late && this.recoverTimer) {
+      clearTimeout(this.recoverTimer)
+      this.recoverTimer = undefined
+    }
+    if (flight !== this.flight || (!this.rebuildInFlight && !late) || this.disposed) {
       this.nudge() // a late answer: the link is alive again
       return false
     }
@@ -765,6 +773,7 @@ export class EvenHubGlassesBridge implements GlassesBridge {
       return
     }
     this.textFailures = 0
+    this.imageOwed = this.pageImage !== undefined // the page drawn anew has an empty picture slot
     this.fallOutOfStep()
     this.recoverIn(0)
   }

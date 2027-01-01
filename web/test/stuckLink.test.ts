@@ -1,81 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { EvenHubGlassesBridge } from '../src/bridge/evenBridge'
 import type { ScreenModel } from '../src/controller/model'
-
-/**
- * The glasses link as it was recorded on real glasses: a page is answered after ~260 ms and a picture after ~680 ms.
- * While the link is stuck a page is refused after 2.1 s and a picture is never answered. `mute` pages get no answer.
- */
-class FakeLink {
-  state: 'healthy' | 'stuck' | 'mute' = 'healthy'
-  textAnswers: 'yes' | 'no' | 'never' = 'yes'
-  shown = ''
-  pages: Array<{ text: string; native: boolean; accepted?: boolean }> = []
-  pictures: Array<{ first: number; ok: boolean }> = []
-  texts: string[] = []
-  overlaps: string[] = []
-  onPage = false
-  startups = 0
-  private pageOpen = false
-  private pictureOpen = false
-  /** Answers held back while the link is stuck. */
-  late: Array<() => void> = []
-
-  createStartUpPageContainer = async () => {
-    this.startups += 1
-    await wait(260)
-    this.onPage = true
-    return 0
-  }
-  rebuildPageContainer = (container: unknown) => {
-    if (this.pictureOpen) this.overlaps.push('page while a picture is open')
-    if (this.pageOpen) this.overlaps.push('page while a page is open')
-    const page = { text: JSON.stringify(container), native: JSON.stringify(container).includes('"chat-list') } as FakeLink['pages'][number]
-    this.pages.push(page)
-    this.pageOpen = true
-    return new Promise<boolean>((resolve) => {
-      const answer = (accepted: boolean) => {
-        this.pageOpen = false
-        page.accepted = accepted
-        this.onPage = accepted
-        if (accepted) this.shown = page.text
-        resolve(accepted)
-      }
-      if (this.state === 'mute') {
-        this.late.push(() => answer(true))
-        setTimeout(() => { this.pageOpen = false }, 5000)
-      } else setTimeout(() => answer(this.state === 'healthy'), this.state === 'healthy' ? 260 : 2100)
-    })
-  }
-  textContainerUpgrade = async (update: unknown) => {
-    const content = (update as { content: string }).content
-    if (this.pageOpen || !this.onPage) this.overlaps.push('text without its page')
-    this.texts.push(content)
-    if (this.textAnswers === 'never') return new Promise<boolean>(() => undefined)
-    await wait(90)
-    if (this.textAnswers === 'no') return false
-    this.shown += content
-    return true
-  }
-  updateImageRawData = (data: unknown) => {
-    const first = (data as { imageData: Uint8Array }).imageData[0]
-    if (this.pageOpen) this.overlaps.push('picture while a page is open')
-    if (!this.onPage) this.overlaps.push('picture without its page')
-    const picture = { first, ok: false }
-    this.pictures.push(picture)
-    this.pictureOpen = true
-    return new Promise<string>((resolve) => {
-      const answer = () => { this.pictureOpen = false; picture.ok = true; resolve('success') }
-      if (this.state === 'healthy') setTimeout(answer, 680)
-      else {
-        this.late.push(answer)
-        setTimeout(() => { this.pictureOpen = false }, 8000)
-      }
-    })
-  }
-  audioControl = async () => undefined
-  onEvenHubEvent = () => undefined
-}
+import { FakeLink } from './fakeLink'
 
 const wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms))
 const pass = (ms: number) => vi.advanceTimersByTimeAsync(ms)
@@ -288,5 +214,39 @@ describe('a glasses link that is stuck when the app starts', () => {
     expect(link.shown).toContain('first')
     bridge.dispose()
     vi.useRealTimers()
+  })
+})
+
+describe('found by review on 2 Jan 2027', () => {
+  it('the picture comes back after a redraw for failed texts', async () => {
+    vi.useFakeTimers(); const link=new FakeLink(); const b=new EvenHubGlassesBridge(link as never)
+    void b.render(messages('first')); await pass(1000)
+    void b.render(messages('photo',picture)); await pass(1000)
+    void b.updateImage(new Uint8Array([7])); await pass(2000)
+    expect(link.pictures).toEqual([{first:7,ok:true}])
+    const pages=link.pages.length
+    link.textAnswers='no'; b.enqueueSidebarPanel(messages('photo',{...picture,panelFooter:'Ann is typing'})); await pass(600); link.textAnswers='yes'
+    await pass(120000)
+    expect(link.pages.length).toBeGreaterThan(pages)
+    expect(link.pictures.length).toBe(2)
+    b.dispose(); vi.useRealTimers()
+  })
+  it('starts the first page again after a refused start, also when the host refuses everything else', async () => {
+    vi.useFakeTimers(); const link=new FakeLink(); const start=link.createStartUpPageContainer; const reb=link.rebuildPageContainer
+    let calls=0, has=false
+    link.createStartUpPageContainer=async()=>{ calls++; if(calls===1){await wait(2100);return 1}; const r=await start(); has=true; return r }
+    link.rebuildPageContainer=(c:unknown)=>{ if(has) return reb(c); link.pages.push({text:'',native:false,accepted:false}); return wait(100).then(()=>false) }
+    const b=new EvenHubGlassesBridge(link as never); void b.render(messages('first'))
+    await pass(600000)
+    expect(link.shown).toContain('first')
+    b.dispose(); vi.useRealTimers()
+  })
+  it('takes a late yes for an answer instead of sending the same page for ever', async () => {
+    vi.useFakeTimers(); const link=new FakeLink(); const b=new EvenHubGlassesBridge(link as never)
+    void b.render(messages('first')); await pass(1000)
+    link.rebuildPageContainer=(c:unknown)=>{link.pages.push({text:JSON.stringify(c),native:false}); return wait(6500).then(()=>true)}
+    const n=link.pages.length; void b.render(messages('second')); await pass(600000)
+    expect(link.pages.length - n).toBeLessThanOrEqual(2)
+    b.dispose(); vi.useRealTimers()
   })
 })

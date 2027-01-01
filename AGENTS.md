@@ -55,7 +55,7 @@ Use MTProto rather than a Telegram bot because v1 needs access to the user's rea
 - Navigation:
   - Chat list: swipe up/down changes selection, single press selects.
   - Topic list: swipe up/down changes selection, single press selects; no-topic chats skip this screen.
-  - Message view: swipe scrolls older/recent messages; double press goes back.
+  - Message view: swipe scrolls older/recent messages, further when swipes follow quickly; double press goes back. After a failed transcription, a press tries the same recording again.
   - Recording is hold-to-record (`longPress` starts, `longPressRelease` stops and transcribes; auto-stops at the byte cap). A click near a hold is ignored. The simulator fixture harness cannot hold, so it keeps tap-to-record (`isTeleGlanceFixtureMode()`).
     - Confirmation shows `Send` and `Cancel` as selectable items.
     - Swipe changes selected confirmation action.
@@ -85,6 +85,8 @@ Use MTProto rather than a Telegram bot because v1 needs access to the user's rea
   - Verify list navigation, message scrolling, recording state, and confirmation flow.
   - Test on real G2 hardware before packaging because simulator input and scrolling can differ.
 ## Testing Infrastructure
+`./dev check` runs every unit, type and backend test side by side and is the one way to say that a version passed. A new feature adds its line to `devkit/features.json`; a mistake gets a failing test first, then the fix, then its line in `devkit/mistakes.json`.
+
 Three test surfaces, each with a different scope:
 
 ### 1. Unit tests (`npm test --prefix web`)
@@ -140,7 +142,7 @@ Requirements:
 - List selection changes update controller state without rebuilding the Even Hub list container, preventing simulator/glasses selection from snapping back to the first item.
 - Text pages use a separate footer/banner container for controls such as click-to-record and double-click-back so message content stays distinct.
 - Open message threads show `Checking replies...` in the footer while polling for new messages; after sending, the app returns to the message screen instead of staying on a separate sent page.
-- Message pages normalize API results into oldest-to-newest order before display, keep the latest page anchored as the bottom page, and prevent swipe-down from cycling/reloading when already at the newest page.
+- Message pages normalize API results into oldest-to-newest order before display, keep the latest page anchored as the bottom page, leave a reader of older messages where they are when a new one arrives, and prevent swipe-down from cycling/reloading when already at the newest page.
 - Sending a message refreshes the newest page before display; incoming replies detected while reading older pages automatically jump the message view back to the newest/bottom page, while unchanged polls leave older pages in place.
 - Tailscale is the default device-test backend route. `TAILSCALE_ENABLED=true` enables CORS for Tailscale 100.64.0.0/10 origins, and `npm run configure:tailscale --prefix web` saves the detected backend origin to the gitignored `app.local.json` (tracked `app.json` keeps the placeholder) and prints the URL to enter in Settings. `scripts/effective-manifest.mjs` merges the two into the gitignored `.app-build/app.json` that `scripts/upload.mjs` packs.
 - Device input mapping now runs raw Even Hub events through the SDK parser and a fallback mapper that accepts proto-style keys, snake_case keys, numeric strings, and press/tap aliases. This is intended to handle real G2 payloads where list scrolling works but single-click selection is not shaped like the simulator event.
