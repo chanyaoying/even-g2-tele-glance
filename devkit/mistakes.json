@@ -1,0 +1,89 @@
+{
+ "about": "Each mistake once, and what stops it now: design (it can't happen any more), rule (a check of the code), test, or score (for what a model writes). foundBy: owner, reviewer, builder or live.",
+ "mistakes": [
+  {
+   "what": "The glasses froze: after two refused pages the app gave up without a word, and only a double press brought them back",
+   "date": "2027-01-02",
+   "foundBy": "owner",
+   "guard": "test",
+   "tests": [
+    "web/test/stuckLink.test.ts::redraws by itself once the link works again, however long it was stuck",
+    "web/test/stuckLink.test.ts::recovers from a page that is never answered"
+   ]
+  },
+  {
+   "what": "A picture was sent to a page the glasses had refused, which blocked the link for the next page",
+   "date": "2027-01-02",
+   "foundBy": "reviewer",
+   "guard": "design",
+   "tests": [
+    "web/test/stuckLink.test.ts::never sends a picture to a page the glasses refused, and sends it once the page is there",
+    "web/test/stuckLink.test.ts::never sends a page while a picture is open, and rests from pictures after one got stuck"
+   ]
+  },
+  {
+   "what": "A reply that could not be sent was thrown away with its words",
+   "date": "2027-01-02",
+   "foundBy": "reviewer",
+   "guard": "test",
+   "tests": [
+    "web/test/controller.test.ts::asks again with the same words when sending fails, and sends them on the next press"
+   ]
+  },
+  {
+   "what": "Loading, transcribing and sending took no gesture at all, for up to a minute",
+   "date": "2027-01-02",
+   "foundBy": "reviewer",
+   "guard": "test",
+   "tests": [
+    "web/test/controller.test.ts::while transcribing; the late text does not pull the user back",
+    "web/test/controller.test.ts::while loading: the way out of the app"
+   ]
+  },
+  {
+   "what": "An answer that stalled halfway was waited for for ever, and blocked every later refresh of the chat",
+   "date": "2027-01-02",
+   "foundBy": "reviewer",
+   "guard": "test",
+   "tests": [
+    "web/test/apiErrors.test.ts::reports a short timeout message and keeps the long text in detail"
+   ]
+  },
+  {
+   "what": "Each typing notice drew the whole page and its picture again",
+   "date": "2027-01-02",
+   "foundBy": "reviewer",
+   "guard": "test",
+   "tests": [
+    "web/test/controller.test.ts::shows a typing notice as one line of text, without drawing the page and its picture again"
+   ]
+  },
+  {
+   "what": "An ordinary reply was taken for a forum topic and came up to a minute late",
+   "date": "2027-01-02",
+   "foundBy": "reviewer",
+   "guard": "test",
+   "tests": [
+    "tests/backend/test_telegram_normalization.py::test_only_a_forum_message_has_a_topic"
+   ]
+  },
+  {
+   "what": "Messages of other topics showed up in the open one",
+   "date": "2027-01-02",
+   "foundBy": "reviewer",
+   "guard": "test",
+   "tests": [
+    "web/test/controller.test.ts::refreshes an active forum topic with a live message of that topic"
+   ]
+  },
+  {
+   "what": "A new message threw the reader from older messages to the newest",
+   "date": "2027-01-02",
+   "foundBy": "reviewer",
+   "guard": "test",
+   "tests": [
+    "web/test/controller.test.ts::stays on the older message being read when a new reply arrives, and says so"
+   ]
+  }
+ ]
+}

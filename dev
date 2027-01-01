@@ -1,0 +1,28 @@
+#!/usr/bin/env python3
+"""The one way in to TeleGlance: ./dev alone says what it can do. This file holds only what is this project's own; the kit is devkit/kit.py."""
+import sys
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(HERE / "devkit"))
+import kit  # noqa: E402
+
+# The speech model's package is large and no test loads it, so it stays out.
+BACKEND = 'uv run -q --no-project --python 3.13 --with-requirements <(grep -v whisper server/requirements.txt) --with "pytest<9" --with "pytest-asyncio<1" python -B -m pytest -q -p no:cacheprovider tests/backend'
+# name: (folder, command, what it needs first, the test files it runs). One line each; all run side by side.
+PARTS = {
+    "lists": (".", "./dev lists", [], ""),
+    "devkit": ("devkit", "python3 -B -m unittest test_dev", [], "devkit/test_dev.py"),
+    "app": ("web", "npx vitest run --silent", ["packages"], "web/test/*.test.ts web/test/*.test.tsx"),
+    "types": ("web", "npm run typecheck", ["packages"], ""),
+    "backend": (".", BACKEND, [], "tests/backend/test_*.py"),
+}
+FIRST = {
+    "packages": ("web", "[ -d node_modules ] && [ node_modules -nt package-lock.json ] || { npm ci --no-audit --no-fund && touch node_modules; }", []),
+    "build": ("web", "npm run build", ["packages"]),
+}
+SITES, PORTS = {}, []
+
+if __name__ == "__main__":
+    sys.exit(kit.main(sys.argv[1:], here=HERE, name="teleglance", parts=PARTS, first=FIRST, sites=SITES, ports=PORTS, screens="web/src"))

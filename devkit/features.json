@@ -1,0 +1,44 @@
+{
+ "about": "What a person can do here, how to reach it, and the tests that prove it. The first \"before\" are from before two rules; each later one also has: design, \"as before\" or for a new screen or layout {\"shown\": day, \"said\": the owner's words}; and long, the test that uses it as long as a person would, or \"short: \" and why it has no length. New ones go at the end.",
+ "before": 5,
+ "features": [
+  {
+   "name": "Chats and topics as lists on the glasses",
+   "reach": "open the app; swipe, press",
+   "tests": [
+    "web/test/evenBridge.test.ts::draws the list as a visible, event-capturing native list with a selection box, within the host limits",
+    "web/test/controller.test.ts::refreshes an active forum topic with a live message of that topic"
+   ]
+  },
+  {
+   "name": "Read and scroll messages",
+   "reach": "press a chat; swipe",
+   "tests": [
+    "web/test/controller.test.ts::refreshes the active message thread when a server update arrives",
+    "web/test/controller.test.ts::stays on the older message being read when a new reply arrives, and says so"
+   ]
+  },
+  {
+   "name": "Answer by voice",
+   "reach": "in a chat: hold, speak, let go, press Send",
+   "tests": [
+    "web/test/controller.test.ts::asks again with the same words when sending fails, and sends them on the next press"
+   ]
+  },
+  {
+   "name": "Pictures in a chat",
+   "reach": "pause on a message with a picture",
+   "tests": [
+    "web/test/evenBridge.test.ts::sends photo pixels one transfer at a time and keeps only the latest queued image"
+   ]
+  },
+  {
+   "name": "The glasses catch up after their link was stuck",
+   "reach": "by itself, or at once on a gesture",
+   "tests": [
+    "web/test/stuckLink.test.ts::redraws by itself once the link works again, however long it was stuck",
+    "web/test/stuckLink.test.ts::tries again at once when the user does something, with the newest screen"
+   ]
+  }
+ ]
+}
