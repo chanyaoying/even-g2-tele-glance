@@ -1430,7 +1430,7 @@ describe('TelegramAppController', () => {
     })
   })
 
-  it('jumps from an older page to the newest page when a new reply arrives', async () => {
+  it('stays on the older message being read when a new reply arrives, and says so', async () => {
     const olderMessages: Message[] = [{ id: '80', sender: 'Alice', text: 'older page' }]
     let latestMessages = reversedMessages
     const newReply: Message = { id: '103', sender: 'Bob', text: 'new reply', sentAt: '2026-05-29T10:03:00Z' }
@@ -1441,16 +1441,23 @@ describe('TelegramAppController', () => {
     await controller.dispatch({ type: 'press' })
     await controller.dispatch({ type: 'swipeUp' })
     await flushAsync()
+    const reading = () => {
+      const state = controller.snapshot as Extract<AppState, { screen: 'sidebar'; focus: 'messages' }>
+      return anchorMessageId(state.messages, state.scrollOffset ?? 0)
+    }
+    const before = reading()
+    expect((controller.snapshot as { scrollOffset?: number }).scrollOffset).toBeGreaterThan(0)
     latestMessages = [newReply, ...reversedMessages]
     clearInputQuiet(controller)
     await refreshVisibleMessages(controller)
 
+    expect(reading()).toEqual(before)
     expect(controller.snapshot).toMatchObject({
       screen: 'sidebar',
       focus: 'messages',
       messages: [...olderMessages, ...reversedMessages, newReply].sort((left, right) => Number(left.id) - Number(right.id)),
       cursor: 80,
-      isNewestPage: true,
+      isNewestPage: false,
       status: 'New reply',
     })
   })
@@ -1475,7 +1482,7 @@ describe('TelegramAppController', () => {
     })
   })
 
-  it('refreshes an active forum topic when an update carries the topic top-message id', async () => {
+  it('refreshes an active forum topic with a live message of that topic', async () => {
     const forumTopics: Topic[] = [{ id: '10', title: 'Launch', topMessageId: '101' }]
     let latestMessages = messages
     const newReply: Message = { id: '104', sender: 'Bob', text: 'forum streamed', sentAt: '2026-05-29T10:04:00Z' }
@@ -1488,7 +1495,7 @@ describe('TelegramAppController', () => {
     await controller.dispatch({ type: 'press' })
     latestMessages = [newReply, ...messages]
     clearInputQuiet(controller)
-    await controller.handleTelegramUpdate({ type: 'message', chatId: '2', topicId: '101', message: newReply })
+    await controller.handleTelegramUpdate({ type: 'message', chatId: '2', topicId: '10', message: newReply })
 
     expect(controller.snapshot).toMatchObject({
       screen: 'sidebar',
@@ -1496,6 +1503,20 @@ describe('TelegramAppController', () => {
       status: 'New reply',
       messages: [...messages, newReply].sort((left, right) => Number(left.id) - Number(right.id)),
     })
+  })
+
+  it.each([['another topic', '20'], ['the General topic', null]])('leaves an open forum topic alone when a message arrives in %s', async (_where, topicId) => {
+    const api = fakeApi({ authorized: true })
+    const controller = new TelegramAppController(api, fakeBridge())
+    await controller.init()
+    await controller.dispatch({ type: 'swipeDown' })
+    await controller.dispatch({ type: 'press' })
+    await controller.dispatch({ type: 'press' })
+    await flushAsync()
+    expect(controller.snapshot).toMatchObject({ screen: 'sidebar', focus: 'messages', topic: { id: '10' } })
+    clearInputQuiet(controller)
+    await controller.handleTelegramUpdate({ type: 'message', chatId: '2', topicId, message: { id: '104', sender: 'Bob', text: 'elsewhere', sentAt: '2026-05-29T10:04:00Z' } })
+    expect(JSON.stringify((controller.snapshot as { messages: Message[] }).messages)).not.toContain('elsewhere')
   })
 
   it('does not overlap slow message refreshes, but runs one trailing refresh for what arrived meanwhile', async () => {

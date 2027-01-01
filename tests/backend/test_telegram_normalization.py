@@ -731,3 +731,13 @@ def test_photo_downloads_are_shared_and_run_one_at_a_time():
     assert results[0] is results[1]
     assert client.downloads == 3  # the duplicate request shared the first download
     assert client.peak == 1  # big file transfers must not crowd out chat-list and message calls
+
+
+def test_only_a_forum_message_has_a_topic():
+    from app.services.telegram_normalize import _message_topic_id
+
+    assert _message_topic_id(_msg(31, "in topic 30", reply_to=_reply_header(30, forum_topic=True))) == 30
+    assert _message_topic_id(_msg(33, "reply in topic 30", reply_to=_reply_header(31, top=30, forum_topic=True))) == 30
+    assert _message_topic_id(_msg(34, "an ordinary reply", reply_to=_reply_header(31))) is None
+    assert _message_topic_id(_msg(35, "a comment", reply_to=_reply_header(31, top=12))) is None
+    assert _message_topic_id(_msg(36, "no reply")) is None

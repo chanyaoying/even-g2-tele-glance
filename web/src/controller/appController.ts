@@ -63,6 +63,8 @@ type ShownNativeList = {
 }
 
 const MESSAGE_PAGE_LIMIT = 8
+/** Telegram gives every forum's General topic this id. */
+const GENERAL_TOPIC_ID = '1'
 const SEND_FAILED_STATUS = 'Send failed'
 const STARTUP_RETRY_BASE_MS = 5_000
 const STARTUP_RETRY_MAX_MS = 60_000
@@ -2956,6 +2958,13 @@ export class TelegramAppController {
       await this.setState({ ...current, messages: flagged, cursor: oldestMessageId(flagged), newerPages: [], isNewestPage: scrollOffset === 0, scrollOffset })
       return
     }
+    if (current.screen === 'sidebar' && current.focus === 'messages' && (current.scrollOffset ?? 0) > 0) {
+      // The user is reading further up: stay there, and only say that something new has come.
+      const flagged = this.threads.flagUnread(current, merged)
+      const scrollOffset = this.keepPlace(current, flagged)
+      await this.setState({ ...current, messages: flagged, cursor: oldestMessageId(flagged), status: hasIncoming ? 'New reply' : current.status, newerPages: [], isNewestPage: scrollOffset === 0, scrollOffset })
+      return
+    }
     if (current.screen === 'sidebar' && current.focus === 'messages') {
       // The view jumps to the newest message, so loaded history beyond the window can go (see loadNewerMessages).
       const kept = windowNewestMessages(merged)
@@ -3325,10 +3334,8 @@ function updateMatchesThread(update: { chatId: Id; topicId?: Id | null }, state:
   if (String(update.chatId) !== String(state.chat.id)) return false
   const stateTopic = topicThreadId(state.topic)
   if (stateTopic === undefined) return update.topicId === undefined || update.topicId === null
-  if (update.topicId === undefined || update.topicId === null) return true
-  if (String(update.topicId) === String(stateTopic)) return true
-  if (state.topic?.topMessageId !== undefined && String(update.topicId) === String(state.topic.topMessageId)) return true
-  return true
+  // A message without a topic is in the forum's General topic; any other topic is not the one on screen.
+  return String(update.topicId ?? GENERAL_TOPIC_ID) === String(stateTopic)
 }
 
 function chatFingerprint(chat: Chat) {

@@ -385,14 +385,13 @@ def _message_peer_key(message: Any) -> Optional[int]:
 
 
 def _message_topic_id(message: Any) -> Optional[int]:
+    """The forum topic a message is in. Only `forum_topic` says so: outside a forum the same fields hold the message
+    that an ordinary reply answers, and taking that for a topic kept such replies off the open chat for a minute."""
     reply_to = getattr(message, "reply_to", None)
-    if reply_to is None:
+    if reply_to is None or not getattr(reply_to, "forum_topic", False):
         return None
-    for attr in ("reply_to_top_id", "reply_to_msg_id", "forum_topic_id"):
-        value = getattr(reply_to, attr, None)
-        if value is not None:
-            return int(value)
-    return None
+    topic = getattr(reply_to, "reply_to_top_id", None) or getattr(reply_to, "reply_to_msg_id", None)
+    return None if topic is None else int(topic)
 
 
 def normalize_expiry(expires: Any) -> Optional[datetime]:
