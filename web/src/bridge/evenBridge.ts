@@ -35,21 +35,32 @@ const POPUP_CONTAINER_ID = 10
 /** A rebuild the host answered `false` to after at least this long timed out; it was not a refusal of the layout. */
 const TIMEOUT_REFUSAL_MS = 1500
 const MAX_TIMEOUT_RETRIES = 2
-const TIMEOUT_RETRY_DELAY_MS = 1000
-/** Longest a page rebuild waits for a picture transfer that is still running. */
-const IMAGE_BUSY_MAX_WAIT_MS = 3000
-/** Longest the bridge waits for the glasses to answer a page before it sends the next one anyway. */
-const REBUILD_MAX_WAIT_MS = 3000
+/**
+ * Pauses before the page that should be on the glasses is sent again after it was not accepted; the last one repeats
+ * until it is. A gesture or a new screen does not wait for them (`nudge`).
+ */
+const RECOVER_DELAYS_MS = [1000, 1000, 2000, 4000, 8000, 15000]
+/** Shortest pause between an answer and the next try that a gesture asks for. */
+const NUDGE_GAP_MS = 300
+/** After this many tries in a row without an accepted page the app says that the glasses are not answering. */
+const LINK_DOWN_ATTEMPTS = 3
+/** Longest the bridge waits for the glasses to answer a page (refusals took up to 4.7 s in the logs). */
+const PAGE_ANSWER_TIMEOUT_MS = 6000
+/** Longest it waits for the answer to a text update, and how many may fail in a row before the page is sent again. */
+const TEXT_ANSWER_TIMEOUT_MS = 3000
+const MAX_TEXT_FAILURES = 2
+/** Text updates are summed up in one debug note per this many. */
+const TEXT_NOTE_EVERY = 20
 /** Longest a picture transfer waits for the page it belongs to to be drawn. */
 const PAGE_SETTLE_MAX_WAIT_MS = 4000
 const POPUP_CONTAINER_NAME = 'popup'
 /** Longest a picture transfer may take before the bridge stops waiting for the host's answer. */
 const IMAGE_TRANSFER_TIMEOUT_MS = 8000
-/**
- * After a transfer timed out the host may still be busy with it, so the next page rebuild or picture waits this long
- * (rebuilds no longer than `IMAGE_BUSY_MAX_WAIT_MS` in total) instead of hitting a busy link at once.
- */
+/** After a transfer timed out the host may still be busy with it, so the next page waits this long. */
 const IMAGE_TIMEOUT_COOLDOWN_MS = 2000
+/** After a transfer timed out the glasses get text only for this long; doubled each time it happens again. */
+const PICTURE_REST_MS = 30_000
+const PICTURE_REST_MAX_MS = 300_000
 export const APP_BUILD_VERSION: string = (typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '0.0.0')
 
 type DispatchContextSnapshot = { inputQuiet: boolean; backgroundWorkActive: boolean }
@@ -135,11 +146,35 @@ export class EvenHubGlassesBridge implements GlassesBridge {
    * rebuild sent while another is still being drawn is slow or refused; the newest screen waits and replaces the rest.
    */
   private rebuildInFlight = false
-  private rebuildSentAt = 0
   private pendingFullModel: ScreenModel | undefined
-  private pendingFlushTimer: ReturnType<typeof setTimeout> | undefined
-  /** The delayed same-layout retry of a timed-out rebuild (see `handleRejectedPage`). */
-  private timeoutRetryTimer: ReturnType<typeof setTimeout> | undefined
+  /** Gives up on the page in flight when the glasses never answer it. */
+  private answerTimer: ReturnType<typeof setTimeout> | undefined
+  /** Which page is in flight; an answer to an older one only says that the link is alive. */
+  private flight = 0
+  /**
+   * What should be on the glasses: the newest screen, with the text updates since. While `outOfStep`, the glasses have
+   * not accepted it, and it is sent again until they do. Giving up here froze the glasses while the app went on.
+   */
+  private wanted: ScreenModel | undefined
+  private outOfStep = false
+  private outOfStepSince = 0
+  private recoverAttempts = 0
+  private recoverTimer: ReturnType<typeof setTimeout> | undefined
+  private lastAnswerAt = 0
+  private linkDown = false
+  private linkListeners: Array<(ok: boolean) => void> = []
+  /** Refused startup calls: every other try is a rebuild, in case the host has a page already. */
+  private startupFailures = 0
+  private textFailures = 0
+  private textTimes: number[] = []
+  /** The transfer that is on the link now. */
+  private imageOnLink: Promise<unknown> | undefined
+  /** The picture of the wanted page, and whether the glasses still have to get it. */
+  private pageImage: Uint8Array | undefined
+  private imageOwed = false
+  private pictureRestUntil = 0
+  private pictureRestMs = PICTURE_REST_MS
+  private pictureRestTimer: ReturnType<typeof setTimeout> | undefined
   /** Until when a timed-out picture transfer may still occupy the glasses link (epoch ms; 0 = not cooling down). */
   private imageCooldownUntil = 0
   /** Kind of the page `render` is currently preparing; partial updates arriving meanwhile wait for it if it is a sidebar. */
@@ -161,6 +196,8 @@ export class EvenHubGlassesBridge implements GlassesBridge {
    * The controller is told (`onNativeListUnavailable`) so it switches back to moving the marker itself.
    */
   private nativeListDisabled = false
+  /** A native list page was accepted once, so a later refusal is the link's fault, not the list's. */
+  private nativeListAccepted = false
   private nativeListUnavailableListeners: Array<() => void> = []
   /** The page last sent to the glasses is a native list page (partial updates may only touch its title and footer). */
   private pageIsNativeList = false
@@ -201,6 +238,17 @@ export class EvenHubGlassesBridge implements GlassesBridge {
     this.nativeListUnavailableListeners.push(listener)
   }
 
+  /** Called with false when the glasses have stopped taking pages, and with true when they do again. */
+  onLinkChange(listener: (ok: boolean) => void) {
+    this.linkListeners.push(listener)
+  }
+
+  /** Something happened (a gesture, the app in front again): if the glasses are behind, try again now. */
+  nudge() {
+    if (!this.outOfStep || this.rebuildInFlight || this.disposed) return
+    this.recoverIn(Math.max(0, NUDGE_GAP_MS - (Date.now() - this.lastAnswerAt)))
+  }
+
   /** The glasses still show the plain-text startup page (or it is being sent): list input is not on the native list. */
   showingStartupText(): boolean {
     return this.onBootstrapPage || (this.startupBootstrapped && !this.hasRendered)
@@ -228,6 +276,7 @@ export class EvenHubGlassesBridge implements GlassesBridge {
     setDebugSink(debugNote)
     reportUncaughtErrors()
     const listenerToken = Symbol('even-hub-listener')
+    let instance: EvenHubGlassesBridge | undefined
     activeEventListenerToken = listenerToken
     const unsubscribeEvents = sdk.onEvenHubEvent((event) => {
       // Some SDK hosts do not actually remove the first listener during React
@@ -269,12 +318,14 @@ export class EvenHubGlassesBridge implements GlassesBridge {
         })
       }
       if (input) setTimeout(() => dispatchInput(input), 0)
+      if (input && input.type !== 'audioChunk') instance?.nudge()
     })
-    return new EvenHubGlassesBridge(
+    instance = new EvenHubGlassesBridge(
       sdk,
       typeof unsubscribeEvents === 'function' ? unsubscribeEvents : undefined,
       listenerToken,
     )
+    return instance
   }
 
   private queueDepthSnapshot() {
@@ -300,17 +351,25 @@ export class EvenHubGlassesBridge implements GlassesBridge {
   }
 
   async render(model: ScreenModel) {
-    if (this.rebuildInFlight && Date.now() - this.rebuildSentAt < REBUILD_MAX_WAIT_MS) {
+    if (this.disposed) return
+    if (!samePicture(this.wanted, model)) {
+      this.pageImage = undefined
+      this.pendingImage = undefined
+      this.imageOwed = false
+    }
+    this.wanted = model
+    if (this.rebuildInFlight) {
       this.pendingFullModel = model
-      if (!this.pendingFlushTimer) {
-        // If the host never answers the page in flight, stop waiting for it once the limit passes.
-        this.pendingFlushTimer = setTimeout(() => this.rebuildFinished(), REBUILD_MAX_WAIT_MS)
-      }
       logTeleGlanceTest('render.queued', { reason: 'rebuild-in-flight' })
       return
     }
     this.pendingFullModel = undefined
-    if (!this.hasRendered && !this.startupBootstrapped && model.kind === 'sidebar') {
+    if (this.recoverTimer) {
+      clearTimeout(this.recoverTimer)
+      this.recoverTimer = undefined
+    }
+    const rebuild = this.hasRendered || this.startupFailures % 2 === 1
+    if (!rebuild && !this.startupBootstrapped && model.kind === 'sidebar') {
       // The host creates the first page only once, and only a plain text page has been proven to be accepted there.
       // Send the chat list as text first (it is on the glasses at once), then apply the full layout as a rebuild.
       this.startupBootstrapped = true
@@ -318,7 +377,7 @@ export class EvenHubGlassesBridge implements GlassesBridge {
       model = { kind: 'text', title: model.title, body: model.panelBody.trim() ? model.panelBody : ' ', footer: getLocale().footerFetchingChats }
     }
     this.rebuildInFlight = true
-    this.rebuildSentAt = Date.now()
+    const flight = ++this.flight
     const generation = ++this.pageGeneration
     const sequence = ++this.renderSequence
     // A full page rebuild invalidates every pending partial update. Clear the
@@ -342,20 +401,17 @@ export class EvenHubGlassesBridge implements GlassesBridge {
       // Let a pending mic start/stop finish first; rebuilding the page mid-teardown is the
       // suspected cause of crashes right after cancelling a recording.
       await this.audioChain
-      // A page rebuild while pixels are still being sent timed out in the logs (and the link then stalled), so let the
-      // transfer finish first; give up waiting if it is itself stuck.
-      // A transfer that timed out may still be running on the host side: give it a moment as well.
-      if (this.imageSending || this.imageCooldownMs() > 0) {
-        const busy = (async () => {
-          await this.imageSending?.catch(() => undefined)
-          await this.imageCooldown()
-        })()
-        await Promise.race([busy, sleep(IMAGE_BUSY_MAX_WAIT_MS)])
-      }
+      // A page sent while pixels are still on the link is refused, and the link then stalls: let the transfer end
+      // first (`IMAGE_TRANSFER_TIMEOUT_MS` at most). One that timed out may still be running on the host: give it a
+      // moment as well.
+      if (this.imageOnLink) await this.imageOnLink
+      if (this.imageCooldownUntil > Date.now()) await this.imageCooldown()
+      if (this.disposed) return
+      this.answerTimer = setTimeout(() => this.pageFailed(model, flight, generation, { method: 'page', result: 'no answer', slow: true }), PAGE_ANSWER_TIMEOUT_MS)
 
       const native = this.usesNativeList(model)
       this.pageIsNativeList = native
-      if (this.hasRendered) {
+      if (rebuild) {
         const container = buildPage(model, RebuildPageContainer, this.layoutTier, native)
         logTeleGlanceTest('bridge', { method: 'rebuildPageContainer', args: { sequence, generation, hasPanelBox: model.kind === 'sidebar' ? Boolean(model.panelBox) : false } })
         // Log the render event BEFORE the SDK call. The simulator's
@@ -375,17 +431,15 @@ export class EvenHubGlassesBridge implements GlassesBridge {
         const rebuildStartedAt = Date.now()
         this.sdk.rebuildPageContainer(container).then(
           (accepted) => {
-            this.rebuildFinished()
-            debugNote?.('page-rebuild', { durationMs: Date.now() - rebuildStartedAt, accepted, withImage: model.kind === 'sidebar' && Boolean(model.panelImage), tier: this.layoutTier, imageBusy: Boolean(this.imageSending) })
+            const durationMs = Date.now() - rebuildStartedAt
+            debugNote?.('page-rebuild', { durationMs, accepted, withImage: model.kind === 'sidebar' && Boolean(model.panelImage), tier: this.layoutTier, imageBusy: Boolean(this.imageOnLink) })
             // The host answers `false` when it refuses a page. Ignoring that left the glasses on the previous
-            // screen while the phone moved on, so fall back to a simpler layout and try again.
+            // screen while the phone moved on.
             if (accepted === false) {
-              this.handleRejectedPage(model, generation, 'rebuildPageContainer', false, Date.now() - rebuildStartedAt, native)
+              this.pageFailed(model, flight, generation, { method: 'rebuildPageContainer', result: 'false', slow: durationMs >= TIMEOUT_REFUSAL_MS, native })
               return
             }
-            this.timeoutRetries = 0
-            this.lastPageAcceptedAtMs = Date.now()
-            this.lastSidebarModel = model.kind === 'sidebar' ? model : undefined
+            if (!this.pageAccepted(model, flight, native)) return
             logTeleGlanceTest('render', { sequence, generation, model: summarizeScreenModel(model) })
             if (this.onBootstrapPage) {
               this.onBootstrapPage = false
@@ -398,15 +452,16 @@ export class EvenHubGlassesBridge implements GlassesBridge {
                 else this.enqueueSidebarPanel(newer)
               }
             }
+            this.rebuildFinished()
           },
           () => {
-            this.rebuildFinished()
-            // SDK call rejected. Mark the bridge as needing a full
-            // rebuild so the next render uses
-            // `createStartUpPageContainer` instead of
-            // `rebuildPageContainer`.
-            this.hasRendered = false
             logTeleGlanceTest('render.failed', { sequence, generation, method: 'rebuildPageContainer' })
+            if (flight === this.flight) {
+              // The SDK call itself failed: the host may have no page any more, so the next try is a startup call.
+              this.hasRendered = false
+              this.startupFailures = 0
+            }
+            this.pageFailed(model, flight, generation, { method: 'rebuildPageContainer', result: 'error', slow: true, native })
           },
         )
       } else {
@@ -416,27 +471,29 @@ export class EvenHubGlassesBridge implements GlassesBridge {
         const startupStartedAt = Date.now()
         this.sdk.createStartUpPageContainer(container).then(
           (result) => {
-            this.rebuildFinished()
+            const durationMs = Date.now() - startupStartedAt
             if (typeof result === 'number' && result !== 0) {
-              debugNote?.('startup-page', { accepted: false, result: String(result), durationMs: Date.now() - startupStartedAt })
-              this.handleRejectedPage(model, generation, 'createStartUpPageContainer', result, 0, native)
+              debugNote?.('startup-page', { accepted: false, result: String(result), durationMs })
+              if (flight === this.flight) this.startupFailed()
+              this.pageFailed(model, flight, generation, { method: 'createStartUpPageContainer', result: String(result), slow: durationMs >= TIMEOUT_REFUSAL_MS, native })
               return
             }
             this.hasRendered = true
-            this.lastPageAcceptedAtMs = Date.now()
+            if (!this.pageAccepted(model, flight, native)) return
             this.onBootstrapPage = this.startupBootstrapped && model.kind === 'text'
             debugNote?.('startup-page', { accepted: true, bootstrap: this.onBootstrapPage, durationMs: Date.now() - startupStartedAt })
-            this.lastSidebarModel = model.kind === 'sidebar' ? model : undefined
             logTeleGlanceTest('render', { sequence, generation, model: summarizeScreenModel(model) })
+            this.rebuildFinished()
           },
           () => {
-            this.rebuildFinished()
             logTeleGlanceTest('render.failed', { sequence, generation, method: 'createStartUpPageContainer' })
+            if (flight === this.flight) this.startupFailed()
+            this.pageFailed(model, flight, generation, { method: 'createStartUpPageContainer', result: 'error', slow: true, native })
           },
         )
       }
     } catch (error) {
-      this.rebuildFinished()
+      this.pageFailed(model, flight, generation, { method: 'page', result: 'error', slow: true })
       throw error
     } finally {
       this.fullRenderInFlight = false
@@ -447,16 +504,71 @@ export class EvenHubGlassesBridge implements GlassesBridge {
     }
   }
 
+  /** The glasses took a page. False when it is not the one in flight: an old page must not end the wait for a new one. */
+  private pageAccepted(model: ScreenModel, flight: number, native: boolean): boolean {
+    if (flight !== this.flight || !this.rebuildInFlight || this.disposed) {
+      this.nudge() // a late answer: the link is alive again
+      return false
+    }
+    if (this.outOfStep) {
+      debugNote?.('page-recovered', { attempts: this.recoverAttempts, afterMs: Date.now() - this.outOfStepSince })
+      logTeleGlanceTest('render.recovered', { attempts: this.recoverAttempts })
+    }
+    this.hasRendered = true
+    this.outOfStep = false
+    this.recoverAttempts = 0
+    this.timeoutRetries = 0
+    this.startupFailures = 0
+    this.textFailures = 0
+    if (native) this.nativeListAccepted = true
+    this.lastPageAcceptedAtMs = Date.now()
+    this.lastSidebarModel = model.kind === 'sidebar' ? model : undefined
+    this.setLinkDown(false)
+    return true
+  }
+
+  private startupFailed() {
+    this.startupFailures += 1
+    // A startup call carries the plain text page; only the rebuild in between tries the real one.
+    if (this.startupFailures % 2 === 0) this.startupBootstrapped = false
+  }
+
+  private setLinkDown(down: boolean) {
+    if (this.linkDown === down) return
+    this.linkDown = down
+    for (const listener of this.linkListeners) listener(!down)
+  }
+
+  /** The glasses do not show what they should: keep trying, ever slower, until they do. */
+  private fallOutOfStep() {
+    if (!this.outOfStep) this.outOfStepSince = Date.now()
+    this.outOfStep = true
+    this.recoverAttempts += 1
+    if (this.recoverAttempts >= LINK_DOWN_ATTEMPTS) this.setLinkDown(true)
+  }
+
+  private recoverIn(delayMs: number) {
+    if (this.recoverTimer) clearTimeout(this.recoverTimer)
+    this.recoverTimer = setTimeout(() => {
+      this.recoverTimer = undefined
+      if (this.outOfStep && !this.rebuildInFlight && this.wanted) void this.render(this.wanted).catch(() => undefined)
+    }, delayMs)
+  }
+
   /** The page in flight was answered (or given up on): send the newest waiting screen, if any. */
   private rebuildFinished() {
-    if (this.pendingFlushTimer) {
-      clearTimeout(this.pendingFlushTimer)
-      this.pendingFlushTimer = undefined
+    if (this.answerTimer) {
+      clearTimeout(this.answerTimer)
+      this.answerTimer = undefined
     }
+    this.lastAnswerAt = Date.now()
     this.rebuildInFlight = false
     const next = this.pendingFullModel
     if (!next) {
       this.releasePageWaiters()
+      if (this.outOfStep) return
+      if (this.pendingPanelModel && !this.fullRenderInFlight && !this.panelRenderInFlight) this.schedulePanelFlush()
+      if (this.imageOwed && this.pageImage) void this.updateImage(this.pageImage)
       return
     }
     this.pendingFullModel = undefined
@@ -487,39 +599,45 @@ export class EvenHubGlassesBridge implements GlassesBridge {
   }
 
   /**
-   * The host refused a page. Log it, step down to a simpler sidebar layout and render the same screen again, unless a
-   * newer render has already replaced it. After the simplest layout there is nothing left to try.
+   * The glasses did not take a page: refused it, never answered, or the call failed. Keep trying the wanted screen.
+   * A quick refusal of a sidebar page may be about its layout, so that steps down to a simpler one at once; after the
+   * simplest there is only trying again.
    */
-  private handleRejectedPage(model: ScreenModel, generation: number, method: string, result: unknown, durationMs = 0, native = false) {
-    logTeleGlanceTest('render.rejected', { generation, method, result: String(result), tier: this.layoutTier })
-    if (model.kind !== 'sidebar') return
-    if (generation !== this.pageGeneration) return
-    // Every "refusal" seen on the glasses took ~2.1 s: the host timed out because its link was busy (a startup page or
-    // a picture transfer still going), it did not reject the layout. Wait and send the same layout again instead of
-    // stepping down to a poorer one; only a quick refusal, or repeated timeouts, change the layout.
-    if (durationMs >= TIMEOUT_REFUSAL_MS && this.timeoutRetries < MAX_TIMEOUT_RETRIES) {
-      this.timeoutRetries += 1
-      debugNote?.('page-retry', { attempt: this.timeoutRetries, tier: this.layoutTier, durationMs })
-      if (this.timeoutRetryTimer) clearTimeout(this.timeoutRetryTimer)
-      this.timeoutRetryTimer = setTimeout(() => {
-        this.timeoutRetryTimer = undefined
-        if (generation === this.pageGeneration) void this.render(model).catch(() => undefined)
-      }, TIMEOUT_RETRY_DELAY_MS)
-      return
+  private pageFailed(
+    model: ScreenModel, flight: number, generation: number,
+    why: { method: string; result: string; slow: boolean; native?: boolean },
+  ) {
+    if (flight !== this.flight || !this.rebuildInFlight || this.disposed) return
+    logTeleGlanceTest('render.rejected', { generation, method: why.method, result: why.result, tier: this.layoutTier })
+    this.fallOutOfStep()
+    this.rebuildFinished()
+    if (flight !== this.flight) return // a newer screen was waiting and is on its way
+    if (model.kind === 'sidebar') {
+      // Every "refusal" seen on the glasses took ~2.1 s: the host timed out because its link was busy, it did not
+      // reject the layout. So only a quick one changes the layout at once.
+      this.timeoutRetries = why.slow ? this.timeoutRetries + 1 : 0
+      const layoutSuspect = !why.slow || this.timeoutRetries > MAX_TIMEOUT_RETRIES
+      // A native list page that is refused, and never was accepted: draw the lists as text pages from now on. One
+      // that was accepted before shows that the glasses can draw them, so then it is the link.
+      if (layoutSuspect && why.native && !this.nativeListDisabled && !this.nativeListAccepted) {
+        this.nativeListDisabled = true
+        this.timeoutRetries = 0
+        debugNote?.('native-list-refused', { method: why.method, tier: this.layoutTier })
+        logTeleGlanceTest('render.native-list-disabled', { method: why.method, result: why.result })
+        void this.render(this.wanted ?? model).catch(() => undefined)
+        for (const listener of this.nativeListUnavailableListeners) listener()
+        return
+      }
+      if (layoutSuspect && this.layoutTier < 2) {
+        this.timeoutRetries = 0
+        this.layoutTier = (this.layoutTier + 1) as LayoutTier
+        void this.render(this.wanted ?? model).catch(() => undefined)
+        return
+      }
     }
-    this.timeoutRetries = 0
-    // A refused native list page: draw the lists as text pages (the long-standing layout) from now on.
-    if (native && !this.nativeListDisabled) {
-      this.nativeListDisabled = true
-      debugNote?.('native-list-refused', { method, durationMs, tier: this.layoutTier })
-      logTeleGlanceTest('render.native-list-disabled', { method, result: String(result) })
-      void this.render(model).catch(() => undefined)
-      for (const listener of this.nativeListUnavailableListeners) listener()
-      return
-    }
-    if (this.layoutTier >= 2) return
-    this.layoutTier = (this.layoutTier + 1) as LayoutTier
-    void this.render(model).catch(() => undefined)
+    const delayMs = RECOVER_DELAYS_MS[Math.min(this.recoverAttempts, RECOVER_DELAYS_MS.length) - 1]
+    debugNote?.('page-retry', { attempt: this.recoverAttempts, tier: this.layoutTier, delayMs, result: why.result })
+    this.recoverIn(delayMs)
   }
 
   /**
@@ -559,6 +677,7 @@ export class EvenHubGlassesBridge implements GlassesBridge {
       })
       return
     }
+    this.wantPanel(model)
     const sequence = ++this.renderSequence
     if (this.onBootstrapPage && typeof this.sdk.textContainerUpgrade === 'function') {
       // The glasses still show the text startup page: scroll the list in its body, and keep the interactive page that
@@ -576,6 +695,19 @@ export class EvenHubGlassesBridge implements GlassesBridge {
       })), 1000, 'textContainerUpgrade')
       return
     }
+    if (this.hasRendered && typeof this.sdk.textContainerUpgrade === 'function') {
+      if (this.rebuildInFlight) {
+        // Text sent before its page was accepted lands on the old page or nowhere: it goes out after the answer.
+        if (!this.pendingFullModel) this.pendingPanelModel = { model, generation: this.pageGeneration }
+        logTeleGlanceTest('render.partial.deferred', { generation: this.pageGeneration, reason: 'page-in-flight' })
+        return
+      }
+      if (this.outOfStep) {
+        // There is no page to update. The next try sends the whole screen, this text included.
+        this.nudge()
+        return
+      }
+    }
     if (!this.hasRendered || typeof this.sdk.textContainerUpgrade !== 'function') {
       await this.render(model)
       return
@@ -591,12 +723,57 @@ export class EvenHubGlassesBridge implements GlassesBridge {
     this.panelDiffReset = false
     logTeleGlanceTest('bridge', { method: 'textContainerUpgrade', args: { sequence, generation: this.pageGeneration, count: updates.length, hasPanelBox: Boolean(model.panelBox) } })
     logTeleGlanceTest('render', { sequence, generation: this.pageGeneration, partial: true, model: summarizeScreenModel(model), attempted: true })
+    const generation = this.pageGeneration
     for (const update of updates) {
-      await withTimeout(this.sdk.textContainerUpgrade(update), 1000, 'textContainerUpgrade')
+      const taken = await this.sendText(update)
+      if (generation !== this.pageGeneration) return // another page is on its way, with this text or newer
+      if (!taken) {
+        this.textFailed(model)
+        return
+      }
     }
+    this.textFailures = 0
     this.lastSidebarModel = model
     this.partialRenderFlushed += 1
     logTeleGlanceTest('render', { sequence, generation: this.pageGeneration, partial: true, model: summarizeScreenModel(model) })
+  }
+
+  /** A text update is the newest state of the wanted page. */
+  private wantPanel(model: Extract<ScreenModel, { kind: 'sidebar' }>) {
+    if (!this.wanted || this.wanted.kind === 'sidebar') this.wanted = model
+    if (this.pendingFullModel?.kind === 'sidebar') this.pendingFullModel = model
+  }
+
+  private async sendText(update: TextContainerUpgrade): Promise<boolean> {
+    const startedAt = Date.now()
+    let timedOut = false
+    const answer = await withTimeout(
+      this.sdk.textContainerUpgrade!(update).catch(() => false), TEXT_ANSWER_TIMEOUT_MS, 'textContainerUpgrade', () => { timedOut = true },
+    )
+    const ok = !timedOut && answer !== false
+    const durationMs = Date.now() - startedAt
+    if (!ok) debugNote?.('text-failed', { durationMs, timedOut })
+    this.textTimes.push(durationMs)
+    if (this.textTimes.length >= TEXT_NOTE_EVERY) {
+      const times = this.textTimes.sort((a, b) => a - b)
+      this.textTimes = []
+      debugNote?.('text-updates', { count: times.length, medianMs: times[times.length >> 1], maxMs: times[times.length - 1] })
+    }
+    return ok
+  }
+
+  /** The glasses did not take a text update: send all of the text once more, then the whole page. */
+  private textFailed(model: Extract<ScreenModel, { kind: 'sidebar' }>) {
+    this.textFailures += 1
+    this.panelDiffReset = true
+    if (this.textFailures < MAX_TEXT_FAILURES) {
+      if (!this.pendingPanelModel) this.pendingPanelModel = { model, generation: this.pageGeneration }
+      if (!this.panelRenderInFlight) this.schedulePanelFlush()
+      return
+    }
+    this.textFailures = 0
+    this.fallOutOfStep()
+    this.recoverIn(0)
   }
 
   /**
@@ -618,6 +795,7 @@ export class EvenHubGlassesBridge implements GlassesBridge {
    */
   enqueueSidebarPanel(model: Extract<ScreenModel, { kind: 'sidebar' }>): void {
     this.partialRenderDispatched += 1
+    this.wantPanel(model)
     const generation = this.pageGeneration
     const previous = this.pendingPanelModel
     this.pendingPanelModel = { model, generation }
@@ -673,6 +851,8 @@ export class EvenHubGlassesBridge implements GlassesBridge {
     if (this.panelRenderInFlight) return
     const entry = this.pendingPanelModel
     if (!entry) return
+    // The page in flight must be accepted first; `rebuildFinished` comes back here. (The startup text scrolls by itself.)
+    if (this.rebuildInFlight && !this.onBootstrapPage) return
     this.pendingPanelModel = undefined
     this.panelRenderInFlight = true
     this.panelRenderQueuedAfter = false
@@ -717,14 +897,14 @@ export class EvenHubGlassesBridge implements GlassesBridge {
       clearTimeout(this.panelRenderTimer)
       this.panelRenderTimer = undefined
     }
-    if (this.pendingFlushTimer) {
-      clearTimeout(this.pendingFlushTimer)
-      this.pendingFlushTimer = undefined
-    }
-    if (this.timeoutRetryTimer) {
-      clearTimeout(this.timeoutRetryTimer)
-      this.timeoutRetryTimer = undefined
-    }
+    for (const timer of [this.answerTimer, this.recoverTimer, this.pictureRestTimer]) if (timer) clearTimeout(timer)
+    this.answerTimer = undefined
+    this.recoverTimer = undefined
+    this.pictureRestTimer = undefined
+    this.wanted = undefined
+    this.pageImage = undefined
+    this.imageOwed = false
+    this.linkListeners = []
     this.pendingFullModel = undefined
     this.pendingImage = undefined
     this.releasePageWaiters()
@@ -750,9 +930,15 @@ export class EvenHubGlassesBridge implements GlassesBridge {
   /**
    * Send photo pixels to the panel image container. The SDK forbids concurrent image transfers and
    * warns against frequent ones, so requests are serialised and only the latest pending one is kept.
+   *
+   * Pixels go only to a page the glasses have accepted. Sent to a refused one they are never answered, and they block
+   * the link for the page that would have put it right. Until then, and for a while after a transfer got stuck, the
+   * picture is owed: it follows by itself if its page is still the one shown. Resolves false in that case.
    */
   updateImage(png: Uint8Array): Promise<boolean> {
     if (typeof this.sdk.updateImageRawData !== 'function') return Promise.resolve(false)
+    this.pageImage = png
+    this.imageOwed = true
     this.pendingImage = png
     if (this.imageSending) return this.imageSending
     const run = async (): Promise<boolean> => {
@@ -761,25 +947,41 @@ export class EvenHubGlassesBridge implements GlassesBridge {
         // Never send pixels while a page is being drawn or waiting to be: the host times such transfers out.
         await this.pageSettled()
         while (this.pendingImage) {
-          // A previous transfer timed out: the host may still be working on it, so do not start another at once.
-          await this.imageCooldown()
+          if (this.rebuildInFlight) await this.pageSettled()
           const next = this.pendingImage
           if (!next) break
           this.pendingImage = undefined
+          const restMs = this.pictureRestUntil - Date.now()
+          if (this.disposed || this.rebuildInFlight || this.outOfStep || restMs > 0) {
+            ok = false
+            if (restMs > 0) this.sendOwedPictureIn(restMs)
+            break
+          }
           const startedAt = Date.now()
           let timedOut = false
-          const result = await withTimeout(
-            this.sdk.updateImageRawData!(new ImageRawDataUpdate({
-              containerID: IMAGE_CONTAINER_ID,
-              containerName: IMAGE_CONTAINER_NAME,
-              imageData: next,
-            })),
-            IMAGE_TRANSFER_TIMEOUT_MS,
-            'updateImageRawData',
-            () => { timedOut = true },
-          )
-          if (timedOut) this.imageCooldownUntil = Date.now() + IMAGE_TIMEOUT_COOLDOWN_MS
+          const transfer = this.sdk.updateImageRawData!(new ImageRawDataUpdate({
+            containerID: IMAGE_CONTAINER_ID,
+            containerName: IMAGE_CONTAINER_NAME,
+            imageData: next,
+          }))
+          const answered = withTimeout(transfer, IMAGE_TRANSFER_TIMEOUT_MS, 'updateImageRawData', () => { timedOut = true })
+          const onLink = answered.then(() => undefined, () => undefined)
+          this.imageOnLink = onLink
+          const result = await answered.finally(() => {
+            if (timedOut) this.imageCooldownUntil = Date.now() + IMAGE_TIMEOUT_COOLDOWN_MS
+            this.imageOnLink = undefined
+          })
           ok = !timedOut && isImageSuccess(result)
+          if (timedOut) {
+            this.pictureRestUntil = Date.now() + this.pictureRestMs
+            this.sendOwedPictureIn(this.pictureRestMs)
+            this.pictureRestMs = Math.min(this.pictureRestMs * 2, PICTURE_REST_MAX_MS)
+            // An answer after all: the link is alive again.
+            transfer.then(() => this.nudge(), () => undefined)
+          } else {
+            if (next === this.pageImage) this.imageOwed = false
+            if (ok) this.pictureRestMs = PICTURE_REST_MS
+          }
           const durationMs = Date.now() - startedAt
           logTeleGlanceTest('image', { bytes: next.byteLength, result: String(result), ok, durationMs, timedOut })
           debugNote?.('image-transfer', { bytes: next.byteLength, result: String(result), ok, durationMs, timedOut })
@@ -795,12 +997,16 @@ export class EvenHubGlassesBridge implements GlassesBridge {
     return this.imageSending
   }
 
-  private imageCooldownMs() {
-    return Math.max(0, this.imageCooldownUntil - Date.now())
+  private sendOwedPictureIn(delayMs: number) {
+    if (this.pictureRestTimer) clearTimeout(this.pictureRestTimer)
+    this.pictureRestTimer = setTimeout(() => {
+      this.pictureRestTimer = undefined
+      if (this.imageOwed && this.pageImage && !this.outOfStep) void this.updateImage(this.pageImage)
+    }, delayMs)
   }
 
   private async imageCooldown() {
-    const remaining = this.imageCooldownMs()
+    const remaining = this.imageCooldownUntil - Date.now()
     if (remaining > 0) await sleep(remaining)
   }
 
@@ -872,6 +1078,13 @@ export class EvenHubGlassesBridge implements GlassesBridge {
   async setLocalStorage(key: string, value: string) {
     return this.sdk.setLocalStorage?.(key, value) ?? false
   }
+}
+
+/** Do both screens show the same message's picture? */
+function samePicture(a: ScreenModel | undefined, b: ScreenModel): boolean {
+  const one = a?.kind === 'sidebar' ? a.panelImage : undefined
+  const two = b.kind === 'sidebar' ? b.panelImage : undefined
+  return one !== undefined && two !== undefined && one.chatId === two.chatId && one.messageId === two.messageId
 }
 
 type PageContainerClass = typeof CreateStartUpPageContainer | typeof RebuildPageContainer

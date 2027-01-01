@@ -842,12 +842,12 @@ describe('EvenHubGlassesBridge photos', () => {
       expect(accepted.textObject.find((item) => item.containerID === 6)?.content).toContain('> Send')
     })
 
-    it('does not retry forever when every layout is refused', async () => {
+    it('pauses between tries once every layout is refused (stuckLink.test.ts has the rest)', async () => {
       const { bridge, pages } = bridgeThatAccepts(() => false)
       await bridge.render({ kind: 'text', title: 'Loading', body: 'x' })
       await bridge.render(base)
       await flushAsync(30)
-      expect(pages.length).toBe(4) // startup + three sidebar attempts
+      expect(pages.length).toBe(4) // startup + three sidebar attempts at once; the next one only after a second
     })
   })
 })
@@ -946,7 +946,7 @@ describe('EvenHubGlassesBridge audit fixes', () => {
     expect(bridge.getPartialRenderStats().staleDropped).toBe(1)
   })
 
-  it('cools down after a picture transfer timed out before the next page or picture', async () => {
+  it('cools down after a picture transfer timed out before the next page, and longer before the next picture', async () => {
     vi.useFakeTimers()
     try {
       const sent: number[] = []
@@ -971,8 +971,9 @@ describe('EvenHubGlassesBridge audit fixes', () => {
       await vi.advanceTimersByTimeAsync(600)
       expect(sdk.rebuildPageContainer).toHaveBeenCalledTimes(1)
       await vi.advanceTimersByTimeAsync(3500)
-      expect(await second).toBe(true)
-      expect(sent).toEqual([1, 2])
+      expect(await second).toBe(false) // text only for a while: a second stuck picture is what froze the glasses
+      expect(sent).toEqual([1])
+      bridge.dispose()
     } finally {
       vi.useRealTimers()
     }
