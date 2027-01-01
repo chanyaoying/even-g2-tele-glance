@@ -497,22 +497,17 @@ describe('TelegramAppController', () => {
       return { api, bridge, controller: new TelegramAppController(api, bridge) }
     }
 
-    it('warms every folder while idle so the first switch needs no loading state', async () => {
+    it('asks for a folder only when it is opened, and keeps it after that', async () => {
       vi.useFakeTimers()
       try {
         const { controller, api } = make()
         await controller.init()
-        expect(api.listChats).not.toHaveBeenCalledWith(20, { folderId: '2' })
-
         await vi.advanceTimersByTimeAsync(4000)
-
-        expect(api.listChats).toHaveBeenCalledWith(20, { folderId: '2' })
-        expect(api.listChats).toHaveBeenCalledWith(20, { folderId: '3' })
+        expect(vi.mocked(api.listChats).mock.calls.filter(([, options]) => options?.folderId !== undefined)).toEqual([])
 
         await controller.dispatch({ type: 'doublePress' })
         await controller.dispatch({ type: 'swipeDown' })
         await controller.dispatch({ type: 'press' })
-        // The cached page is on screen immediately, with no empty "loading" list in between.
         expect(controller.snapshot).toMatchObject({ screen: 'sidebar', focus: 'chats', chats: folderChats['2'] })
         controller.dispose()
       } finally {
@@ -1940,6 +1935,53 @@ describe('TelegramAppController', () => {
     })
   })
 
+  it('keeps a recording whose transcription failed: a press in the chat tries it again', async () => {
+    const api = fakeApi({ authorized: true, transcription: { text: 'see you at six' } })
+    vi.mocked(api.transcribe).mockRejectedValueOnce(new Error('Whisper crashed'))
+    const controller = new TelegramAppController(api, fakeBridge(), 0)
+    await controller.init()
+    await controller.dispatch({ type: 'press' })
+    await controller.dispatch({ type: 'longPress' })
+    await controller.dispatch({ type: 'audioChunk', pcm: speechLikePcm() })
+    await controller.dispatch({ type: 'longPressRelease' })
+    await flushAsync()
+    expect((screenModel(controller.snapshot) as { panelFooter: string }).panelFooter).toContain('Press to retry')
+    await new Promise((resolve) => setTimeout(resolve, 400)) // past the guard for a click that comes with a hold
+    await controller.dispatch({ type: 'press' })
+    await flushAsync()
+
+    expect(api.transcribe).toHaveBeenCalledTimes(2)
+    expect(vi.mocked(api.transcribe).mock.calls[1][0]).toBe(vi.mocked(api.transcribe).mock.calls[0][0])
+    expect(controller.snapshot).toMatchObject({ screen: 'sidebarConfirm' })
+  })
+
+  it('moves one message per slow swipe, and up to a screen per quick one', async () => {
+    const many: Message[] = Array.from({ length: 60 }, (_, index) => ({ id: String(100 + index), sender: 'Ann', text: `message ${index}`, sentAt: '2026-05-29T10:00:00Z' }))
+    const api = fakeApi({ authorized: true, latestMessages: () => many })
+    const controller = new TelegramAppController(api, fakeBridge())
+    await controller.init()
+    await controller.dispatch({ type: 'press' })
+    const clock = vi.spyOn(Date, 'now')
+    let now = 1_900_000_000_000
+    clock.mockImplementation(() => now)
+    const swipe = async (type: 'swipeUp' | 'swipeDown', gap: number) => {
+      const before = (controller.snapshot as { scrollOffset?: number }).scrollOffset ?? 0
+      now += gap
+      await controller.dispatch({ type })
+      return ((controller.snapshot as { scrollOffset?: number }).scrollOffset ?? 0) - before
+    }
+    try {
+      expect(await swipe('swipeUp', 5000)).toBe(1)
+      expect(await swipe('swipeUp', 600)).toBe(1)
+      expect(await swipe('swipeUp', 400)).toBe(4)
+      expect(await swipe('swipeUp', 150)).toBe(7)
+      expect(await swipe('swipeDown', 150)).toBe(-1) // turning round is a first swipe again
+      expect(await swipe('swipeDown', 150)).toBe(-7)
+    } finally {
+      clock.mockRestore()
+    }
+  })
+
   it('honors a source-tagged double press immediately after a press', async () => {
     const api = fakeApi({ authorized: true })
     const bridge = fakeBridge()
@@ -1990,20 +2032,16 @@ describe('TelegramAppController', () => {
     const controller = new TelegramAppController(api, bridge, 50)
 
     await controller.init()
-    // The chat list no longer schedules a startup prefetch; the field must stay cleared.
     const internals = controller as unknown as {
-      startupPrefetchTimer: unknown
       renderTimer: unknown
       pendingRenderState: unknown
       openRequestId: number
       pendingMessagePress: unknown
     }
-    expect(internals.startupPrefetchTimer).toBeUndefined()
 
     controller.dispose()
 
     // All timers cleared.
-    expect(internals.startupPrefetchTimer).toBeUndefined()
     expect(internals.renderTimer).toBeUndefined()
     expect(internals.pendingMessagePress).toBeUndefined()
     // Pending render state cleared.

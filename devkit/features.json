@@ -39,6 +39,26 @@
     "web/test/stuckLink.test.ts::redraws by itself once the link works again, however long it was stuck",
     "web/test/stuckLink.test.ts::tries again at once when the user does something, with the newest screen"
    ]
+  },
+  {
+   "name": "Quick swipes move further",
+   "reach": "in a chat: swipe again within half a second",
+   "tests": [
+    "web/test/controller.test.ts::moves one message per slow swipe, and up to a screen per quick one",
+    "web/test/evenBridge.test.ts::moves the view on the first swipe while the user goes on swiping, one update at a time with the newest text"
+   ],
+   "design": "as before",
+   "long": "web/test/model.test.ts::shows every message at least once, however quickly one swipes"
+  },
+  {
+   "name": "GIFs, round videos and videos show a still picture",
+   "reach": "pause on such a message",
+   "tests": [
+    "tests/backend/test_telegram_normalization.py::test_gifs_and_videos_show_their_still_and_keep_their_label",
+    "tests/backend/test_telegram_normalization.py::test_the_still_of_a_gif_is_downloaded_not_the_gif"
+   ],
+   "design": "as before",
+   "long": "short: one picture, shown the way photos are"
   }
  ]
 }

@@ -216,13 +216,6 @@ export class EvenHubGlassesBridge implements GlassesBridge {
   private stalePartialRenderDropped = 0
   private panelRenderTimer: ReturnType<typeof setTimeout> | undefined
   private lastSidebarModel: Extract<ScreenModel, { kind: 'sidebar' }> | undefined
-  // `panelRenderIdleMs` is the scroll-idle window for the partial-render queue. On real
-  // G2 hardware each `textContainerUpgrade` call is a 150-400ms firmware roundtrip. If
-  // we flush on every microtask boundary, rapid scrolling chains firmware calls and the
-  // glasses feel sluggish. This delay holds the latest panel model until the user stops
-  // scrolling, so 10 rapid swipes produce one latest-state update instead of a queue
-  // of stale sidebar and preview updates.
-  private readonly panelRenderIdleMs = 150
   constructor(
     private readonly sdk: EvenBridgeInstance,
     private unsubscribeEvents?: () => void,
@@ -785,7 +778,8 @@ export class EvenHubGlassesBridge implements GlassesBridge {
    *
    * Instead, this method:
    *   1. Stores the latest model in `pendingPanelModel`, overwriting any earlier queued model.
-   *   2. (Re)starts the `panelRenderIdleMs` timer, so the flush runs once scrolling pauses.
+   *   2. Flushes at once when nothing is being sent, so the first swipe already moves the view. The glasses take one
+   *      update at a time; whatever is swiped meanwhile goes out as one update with the newest state.
    *   3. While a flush is in flight, marks `panelRenderQueuedAfter`; the in-flight flush schedules
    *      the next one when it finishes.
    *   4. Counts both `partialRenderDispatched` and `partialRenderDropped` so the test
@@ -811,29 +805,7 @@ export class EvenHubGlassesBridge implements GlassesBridge {
       this.emitQueueDepth('enqueue')
       return
     }
-    if (this.panelRenderTimer) {
-      clearTimeout(this.panelRenderTimer)
-      this.panelRenderTimer = setTimeout(() => {
-        this.panelRenderTimer = undefined
-        void this.flushPanelQueue()
-      }, this.panelRenderIdleMs)
-      const maybeNodeTimeout = this.panelRenderTimer as unknown as { unref?: () => void }
-      maybeNodeTimeout.unref?.()
-      logTeleGlanceTest('render.partial.enqueue', {
-        generation,
-        dropped: previous ? 1 : 0,
-        coalesced: previous ? 1 : 0,
-        inFlight: false,
-      })
-      this.emitQueueDepth('enqueue')
-      return
-    }
-    this.panelRenderTimer = setTimeout(() => {
-      this.panelRenderTimer = undefined
-      void this.flushPanelQueue()
-    }, this.panelRenderIdleMs)
-    const maybeNodeTimeout = this.panelRenderTimer as unknown as { unref?: () => void }
-    maybeNodeTimeout.unref?.()
+    if (!this.panelRenderTimer) this.schedulePanelFlush()
     logTeleGlanceTest('render.partial.enqueue', {
       generation,
       dropped: previous ? 1 : 0,
@@ -883,7 +855,7 @@ export class EvenHubGlassesBridge implements GlassesBridge {
     this.panelRenderTimer = setTimeout(() => {
       this.panelRenderTimer = undefined
       void this.flushPanelQueue()
-    }, this.panelRenderIdleMs)
+    }, 0)
     const maybeNodeTimeout = this.panelRenderTimer as unknown as { unref?: () => void }
     maybeNodeTimeout.unref?.()
   }

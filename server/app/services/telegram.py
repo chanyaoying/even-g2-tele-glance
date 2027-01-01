@@ -37,6 +37,7 @@ from app.services.telegram_normalize import (  # noqa: F401  (re-exported for ex
     normalize_topic,
     normalize_update_message,
     pick_photo_thumb,
+    still_source,
     ReplyPreviewCache,
 )
 from app.models import (
@@ -989,7 +990,8 @@ class TelethonTelegramService:
             client = await self._get_client()
             entity = await self._get_entity(chat_id)
             message = await asyncio.wait_for(client.get_messages(entity, ids=int(message_id)), timeout=20)
-            if message is None or not (_is_photo_message(message) or _is_sticker_message(message)):
+            still = None if message is None else still_source(message)
+            if message is None or not (_is_photo_message(message) or still or _is_sticker_message(message)):
                 raise TelegramServiceError("Telegram message has no photo")
             if _is_sticker_message(message) and _sticker_is_static(message):
                 # A static sticker is itself a small WebP picture: use the real file, unless it is not small.
@@ -1000,7 +1002,7 @@ class TelethonTelegramService:
             elif _is_sticker_message(message):
                 thumb = -1  # the largest still preview of an animated sticker (they are small)
             else:
-                thumb = pick_photo_thumb(getattr(message.media, "photo", None), max_width, max_height)
+                thumb = pick_photo_thumb(still or getattr(message.media, "photo", None), max_width, max_height)
             async with self._photo_download_slots:
                 if thumb is None:
                     raw = await asyncio.wait_for(client.download_media(message, file=bytes), timeout=40)

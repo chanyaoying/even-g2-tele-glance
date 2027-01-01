@@ -402,7 +402,7 @@ export function screenModel(state: AppState, options: ScreenModelOptions = {}): 
             // the chats list footer at line 139 for consistency.
             panelFooter: state.typing
               ? typingFooter(state.typing.userName, l.typingSuffix)
-              : footerText(state.status, scrollControls(state.scrollOffset ?? 0)),
+              : footerText(state.status, state.status === TRANSCRIBE_FAILED_STATUS ? l.bodyPressToRetry : scrollControls(state.scrollOffset ?? 0)),
             panelBox: loadingBody ? undefined : msg.box,
             panelImage: loadingBody || !msg.imageMessageId
               ? undefined
@@ -607,6 +607,7 @@ function chatLabel(chat: Chat) {
 }
 
 const POPUP_TRANSCRIPT_CHARS = 110
+export const TRANSCRIBE_FAILED_STATUS = 'Transcription failed'
 
 /** Keep a long transcript inside the dialog (about three rows); the full text is still what gets sent. */
 function clampTranscript(text: string) {
@@ -673,7 +674,7 @@ export function localizeStatus(status: string): string {
     [TELEGRAM_BUSY_MESSAGE]: l.statusTelegramBusy,
     [SESSION_EXPIRED_MESSAGE]: l.statusSignedOut,
     'Send failed': l.statusSendFailed,
-    'Transcription failed': l.statusTranscriptionFailed,
+    [TRANSCRIBE_FAILED_STATUS]: l.statusTranscriptionFailed,
     'Could not open folder': l.statusCouldNotOpenFolder,
     'Sent': l.statusSent,
     'Older messages': l.statusOlderMessages,
@@ -741,6 +742,27 @@ export function nextMessageScrollOffset(messages: Message[], scrollOffset = 0, d
   }
   const olderOffset = groupOffsets[groupOffsets.length - 1] + 1
   return olderOffset <= maxOffset ? olderOffset : currentOffset
+}
+
+/**
+ * Scroll by as many messages as fit in `rows` text rows, and at least by one step. With `rows` up to a screenful nothing
+ * is skipped: every message is on screen at least once.
+ */
+export function scrollOffsetByRows(messages: Message[], scrollOffset: number, direction: 'up' | 'down', rows: number) {
+  const blocks = messageDisplayBlocks(messages)
+  const rowsAt = (offset: number) => blocks[blocks.length - 1 - offset]?.text.split('\n').length ?? 0
+  let offset = nextMessageScrollOffset(messages, scrollOffset, direction)
+  // Going up, the messages left behind at the bottom count; going down, those that come in there.
+  const passed = (from: number, to: number) => {
+    let total = 0
+    for (let at = Math.min(from, to); at < Math.max(from, to); at += 1) total += rowsAt(at)
+    return total
+  }
+  for (;;) {
+    const next = nextMessageScrollOffset(messages, offset, direction)
+    if (next === offset || passed(scrollOffset, next) > rows) return offset
+    offset = next
+  }
 }
 
 function offsetForBoxPart(pages: MessageDisplayPage[], boxGroupId: string, boxPartIndex: number) {
@@ -1045,11 +1067,14 @@ export function formatDayLabel(sentAt: string | null | undefined, now: Date = ne
 /** One row: "14:32 Alice: caption [photo]", shortening the caption (never the [photo]/[sticker] tag) to fit. */
 function formatCompactMessageRows(sender: string, text: string) {
   const firstPrefix = `${sender}: `
-  const firstRows = splitDisplayWordRows(
+  const firstRows = splitDisplayLines(
     text,
     Math.max(1, MESSAGE_ROW_CHAR_LIMIT - firstPrefix.length),
     Math.max(1, MESSAGE_ROW_BYTE_LIMIT - utf8ByteLength(firstPrefix)),
     glassesTextWidthPx(firstPrefix),
+    glassesTextWidthPx('  '),
+    MESSAGE_ROW_CHAR_LIMIT - 2,
+    MESSAGE_ROW_BYTE_LIMIT - 2,
   )
   const [firstRow = '', ...rest] = firstRows
   const rows = [`${firstPrefix}${firstRow}`]
@@ -1128,7 +1153,7 @@ function sanitizeGlassesText(value: string) {
       .replace(/[\u{1100}-\u{11ff}]/gu, '')
       // Bopomofo (U+3100–U+312F)
       .replace(/[\u{3100}-\u{312f}]/gu, '')
-      .replace(/\s+/g, ' ')
+      .replace(/[^\S\n]+/g, ' ')
       .trim()
   }
   return result
@@ -1196,6 +1221,15 @@ function splitDisplayRows(value: string, prefix: string, maxChars = MESSAGE_ROW_
   }
   if (chunk.length > 0) chunks.push(chunk)
   return chunks
+}
+
+/** Rows of a text, each line of it starting on a row of its own. Empty lines are left out: a page has only 7 rows. */
+function splitDisplayLines(value: string, maxChars: number, maxBytes: number, firstPrefixPx: number, prefixPx: number, restChars = maxChars, restBytes = maxBytes) {
+  const lines = value.split(/[\r\n\u2028\u2029]+/).filter((line) => line.trim())
+  if (lines.length === 0) return ['']
+  return lines.flatMap((line, index) => index === 0
+    ? splitDisplayWordRows(line, maxChars, maxBytes, firstPrefixPx)
+    : splitDisplayWordRows(line, restChars, restBytes, prefixPx))
 }
 
 function splitDisplayWordRows(value: string, maxChars: number, maxBytes: number, prefixPx = 0) {

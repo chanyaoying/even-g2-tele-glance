@@ -84,6 +84,42 @@
    "tests": [
     "web/test/controller.test.ts::stays on the older message being read when a new reply arrives, and says so"
    ]
+  },
+  {
+   "what": "The view stood still until swiping stopped, since each swipe put the update off again",
+   "date": "2027-01-02",
+   "foundBy": "owner",
+   "guard": "test",
+   "tests": [
+    "web/test/evenBridge.test.ts::moves the view on the first swipe while the user goes on swiping, one update at a time with the newest text"
+   ]
+  },
+  {
+   "what": "Line breaks of a message were lost, so lists ran together",
+   "date": "2027-01-02",
+   "foundBy": "reviewer",
+   "guard": "test",
+   "tests": [
+    "web/test/model.test.ts::starts each line of a message on a row of its own, without empty rows"
+   ]
+  },
+  {
+   "what": "A recording was thrown away when its transcription failed",
+   "date": "2027-01-02",
+   "foundBy": "reviewer",
+   "guard": "test",
+   "tests": [
+    "web/test/controller.test.ts::keeps a recording whose transcription failed: a press in the chat tries it again"
+   ]
+  },
+  {
+   "what": "Every folder was loaded ahead at each start, which held up what the user asked for",
+   "date": "2027-01-02",
+   "foundBy": "reviewer",
+   "guard": "test",
+   "tests": [
+    "web/test/controller.test.ts::asks for a folder only when it is opened, and keeps it after that"
+   ]
   }
  ]
 }

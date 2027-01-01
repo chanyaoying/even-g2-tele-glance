@@ -320,10 +320,10 @@ describe('EvenHubGlassesBridge', () => {
     expect(stats.dispatched).toBe(3)
     expect(stats.dropped).toBe(2)
 
-    // With the 150ms scroll-idle window, the flush timer hasn't fired yet.
+    // Nothing is sent within the same moment.
     expect(upgrades.length).toBe(0)
 
-    // Advance past the idle window. The timer fires the single coalesced flush.
+    // The single coalesced flush.
     await flushAsync(160)
     // Resolve the blocked render cycle (5 textContainerUpgrade calls per flush).
     for (let i = 0; i < 5; i++) {
@@ -335,6 +335,34 @@ describe('EvenHubGlassesBridge', () => {
     const lastBody = upgrades.filter((u) => u.id === 6).at(-1)
     expect(lastBody?.content).toContain('bob-again')
     expect(new Set(upgrades.map((update) => update.id))).toEqual(new Set([5, 6]))
+  })
+
+  it('moves the view on the first swipe while the user goes on swiping, one update at a time with the newest text', async () => {
+    const sent: string[] = []
+    const answers: (() => void)[] = []
+    const bridge = new EvenHubGlassesBridge({
+      async createStartUpPageContainer() { return 0 },
+      async rebuildPageContainer() { return true },
+      textContainerUpgrade(update: { content: string }) { sent.push(update.content); return new Promise<boolean>((resolve) => answers.push(() => resolve(true))) },
+      async audioControl() { return undefined },
+      onEvenHubEvent() { return undefined },
+    } as never)
+    const model: Extract<ScreenModel, { kind: 'sidebar' }> = {
+      kind: 'sidebar', title: 'Chat', focus: 'panel', sidebarTitle: 'Chats', sidebarItems: ['Alice'], sidebarSelected: 0,
+      panelTitle: 'Alice', panelBody: 'start', panelFooter: 'Swipe',
+    } as never
+    await bridge.render(model)
+    sent.length = 0
+    for (let swipe = 1; swipe <= 5; swipe += 1) {
+      bridge.enqueueSidebarPanel({ ...model, panelBody: `view ${swipe}` })
+      await flushAsync(20)
+    }
+    expect(sent).toHaveLength(1)
+    expect(sent[0]).toContain('view 1')
+    answers.shift()?.()
+    await flushAsync(20)
+    expect(sent).toHaveLength(2)
+    expect(sent[1]).toContain('view 5')
   })
 
   it('increments pageGeneration on full render, not on partial updates', async () => {
@@ -363,7 +391,7 @@ describe('EvenHubGlassesBridge', () => {
 
     // Partial update via enqueueSidebarPanel → same generation
     bridge.enqueueSidebarPanel({ ...model, sidebarSelected: 1 })
-    await flushAsync(160) // let the 150ms idle timer fire
+    await flushAsync(160)
 
     // Full render again: generation becomes 2
     await bridge.render(model)
@@ -375,7 +403,7 @@ describe('EvenHubGlassesBridge', () => {
     // Second full render before the timer fires: generation becomes 3
     await bridge.render(model)
 
-    // Advance past the idle window. The enqueued update with generation 2
+    // The enqueued update with generation 2
     // should be silently discarded because the page is now at generation 3.
     await flushAsync(160)
     const stats2 = bridge.getPartialRenderStats()
@@ -573,7 +601,7 @@ describe('EvenHubGlassesBridge', () => {
     upgrades.length = 0
     await bridge.render({ ...model, panelBody: 'fresh-content' })
 
-    // Advance past the idle window — the queued stale update should be
+    // The queued stale update should be
     // gone (cleared by the full render) so no extra textContainerUpgrade
     // calls target the fresh page.
     const upgradesBeforeFlush = upgrades.length

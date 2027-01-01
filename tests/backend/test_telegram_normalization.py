@@ -741,3 +741,25 @@ def test_only_a_forum_message_has_a_topic():
     assert _message_topic_id(_msg(34, "an ordinary reply", reply_to=_reply_header(31))) is None
     assert _message_topic_id(_msg(35, "a comment", reply_to=_reply_header(31, top=12))) is None
     assert _message_topic_id(_msg(36, "no reply")) is None
+
+
+def _moving(kind, *thumbs, duration=None):
+    return _msg(60, media=_make("MessageMediaDocument", {}), file=SimpleNamespace(duration=duration), **{kind: SimpleNamespace(thumbs=list(thumbs))})
+
+
+def test_gifs_and_videos_show_their_still_and_keep_their_label():
+    still = _make("PhotoSize", {"type": "m", "w": 320, "h": 320})
+    gif = normalize_message(_moving("gif", still))
+    assert (gif.media, gif.text) == ("photo", "[GIF]")
+    note = normalize_message(_moving("video_note", still, duration=75))
+    assert (note.media, note.text) == ("photo", "[video note 1:15]")
+    bare = normalize_message(_moving("gif", _make("PhotoStrippedSize", {"type": "i"})))
+    assert (bare.media, bare.text) == (None, "[GIF]")
+
+
+def test_the_still_of_a_gif_is_downloaded_not_the_gif():
+    message = _moving("gif", _make("PhotoSize", {"type": "m", "w": 320, "h": 320}))
+    client = _StickerClient(message, _transparent_webp())
+    photo = asyncio.run(_photo_service(client).get_photo(1, 60))
+    assert client.thumb == "m"
+    assert (photo.width, photo.height) == (288, 120)

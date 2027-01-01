@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { formatDayLabel, formatMessageTime, localizeStatus, messageScrollUnitCount, nativeListWindow, nextMessageScrollOffset, screenModel } from '../src/controller/model'
+import { formatDayLabel, formatMessageTime, localizeStatus, messageScrollUnitCount, nativeListWindow, nextMessageScrollOffset, screenModel, scrollOffsetByRows } from '../src/controller/model'
 import type { AppState } from '../src/controller/model'
 import type { Message } from '../src/types'
 import { getLocale, setLocale } from '../src/locales'
@@ -1077,5 +1077,32 @@ describe('native chat and topic lists', () => {
   it('keeps the text list when native lists are off', () => {
     const model = screenModel(chatList(3, 1))
     expect(model.kind === 'sidebar' && model.nativeList).toBeFalsy()
+  })
+})
+
+describe('line breaks and scrolling by rows', () => {
+  const body = (messages: Message[], scrollOffset = 0) => {
+    const model = screenModel({ screen: 'sidebar', focus: 'messages', chats: [], selectedChatIndex: 0, chat: { id: '1', title: 'A' }, messages, scrollOffset } as never)
+    return (model as { panelBody: string }).panelBody
+  }
+
+  it('starts each line of a message on a row of its own, without empty rows', () => {
+    const rows = body([{ id: '1', sender: 'Ann', text: 'To buy:\n\n- milk\n- eggs' } as Message]).split('\n')
+    expect(rows.slice(-3)).toEqual(['Ann: To buy:', '  - milk', '  - eggs'])
+  })
+
+  it('shows every message at least once, however quickly one swipes', () => {
+    const messages = Array.from({ length: 80 }, (_, index) => ({ id: String(index), sender: 'Ann', text: `m${index}.${'\nmore'.repeat(index % 9)}` }) as Message)
+    for (const direction of ['up', 'down'] as const) {
+      const seen = new Set<string>()
+      let offset = direction === 'up' ? 0 : messageScrollUnitCount(messages) - 1
+      for (;;) {
+        for (const [id] of body(messages, offset).matchAll(/m\d+\./g)) seen.add(id)
+        const next = scrollOffsetByRows(messages, offset, direction, 7)
+        if (next === offset) break
+        offset = next
+      }
+      expect(seen.size).toBe(messages.length)
+    }
   })
 })

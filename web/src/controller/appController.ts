@@ -2,9 +2,9 @@ import { MAX_RECORDING_BYTES, pcmChunksToWav } from '../audio/wav'
 import { BACKEND_AUTH_REJECTED_MESSAGE, isBackendAuthError, isSessionExpiredError, OFFLINE_STATUS, type TelegramApi } from '../api'
 import type { Chat, Folder, Id, Message, TelegramUpdate, TelegramTypingUpdate, Topic } from '../types'
 import { getLocale } from '../locales'
-import { backToMessages, DIDNT_CATCH_STATUS, UPDATING_STATUS } from './model'
+import { backToMessages, DIDNT_CATCH_STATUS, TRANSCRIBE_FAILED_STATUS, UPDATING_STATUS } from './model'
 import type { AppInput, AppState, RecoverableState, ScreenModel } from './model'
-import { anchorMessageId, messageScrollUnitCount, nativeListContainerName, nextMessageScrollOffset, nativeListWindow, offsetForAnchorMessage, screenModel } from './model'
+import { anchorMessageId, messageScrollUnitCount, nativeListContainerName, scrollOffsetByRows, nativeListWindow, offsetForAnchorMessage, screenModel } from './model'
 import { isTeleGlanceFixtureMode, logLifecycleEvent, logRecordingEvent, logStateWork, logTeleGlanceTest, nowMs } from '../testMode'
 import { debugLog, errorText } from '../debugLog'
 import { consumeInjectedAudioChunks } from '../fixtureApi'
@@ -70,21 +70,22 @@ const STARTUP_RETRY_BASE_MS = 5_000
 const STARTUP_RETRY_MAX_MS = 60_000
 /** While the live update stream is up, polling is only a slow safety net. */
 const STREAM_HEALTHY_POLL_MS = 60_000
-const TRANSCRIBE_FAILED_STATUS = 'Transcription failed'
 /** Ignore a plain click this soon after a hold event (some firmware double-reports). */
 const HOLD_PRESS_GUARD_MS = 350
 // Older pages are fetched in bigger chunks than the first page: a history call costs about the same for 8
 // or 24 messages, and a bigger chunk means far fewer waits at the edge of loaded history while scrolling.
 const OLDER_PAGE_LIMIT = 24
-// Optimistic folder loading: once the chat list is up and the user is idle, fetch each folder's first page
-// so switching folders later is instant.
-const FOLDER_WARM_DELAY_MS = 2500
 const OLDER_PREFETCH_LOW_WATER = 14
 const PHOTO_CACHE_LIMIT = 64
 const PHOTO_PREFETCH_COUNT = 2
 /** A picture that failed to load is tried once more after this long if it is still on screen. */
 const PHOTO_RETRY_DELAY_MS = 4_000
 const CHAT_LIST_LIMIT = 20
+/** Swipes that follow each other this quickly move half a screen, or a whole one (7 rows), instead of one message. */
+const SWIPE_HALF_PAGE_MS = 500
+const SWIPE_PAGE_MS = 250
+const HALF_PAGE_ROWS = 4
+const PAGE_ROWS = 7
 // When the selection gets this close to the end of the loaded chats, fetch the next page.
 const CHAT_LOAD_MORE_THRESHOLD = 3
 const LOADING_OLDER_STATUS = 'Loading older messages...'
@@ -180,7 +181,6 @@ export class TelegramAppController {
   private loadingMoreChats = false
   private folderSwitchId = 0
   private folderChatsCache = new LruMap<string, { chats: Chat[]; hasMore: boolean }>(THREAD_CACHE_LIMIT)
-  private folderWarmGeneration = 0
   private photoCache = new LruMap<string, Photo>(PHOTO_CACHE_LIMIT)
   private photoInFlight = new Map<string, Promise<Photo>>()
   private messageRefreshInFlight = false
@@ -197,13 +197,17 @@ export class TelegramAppController {
   private messagePrefetchInFlight = new Map<string, Promise<Message[]>>()
   private pendingReadAcks = new Map<string, { chat: Chat; topic?: Topic; maxId: Id }>()
   private readAckFlushTimer: ReturnType<typeof setTimeout> | undefined
-  private startupPrefetchTimer: ReturnType<typeof setTimeout> | undefined
   private selectionOnlyPressReadyAt = 0
   private lastSelectIndexPressAt = 0
   // Wall-clock timestamp of the most recent swipe (up or down). Used to suppress
   // the chat/topic-list auto-press path for a short window after a scroll, so the
   // native list-selection-only events that follow a swipe do not auto-open a thread.
   private lastSwipeAt = 0
+  private lastSwipeType: AppInput['type'] | undefined
+  /** How many text rows the swipe being handled moves by, from how quickly it followed the one before. */
+  private swipeRows = 1
+  /** A recording whose transcription failed: a press in its chat tries it again. */
+  private failedSpeech: { threadKey: string; again: () => Promise<void> } | undefined
   // Whether the most recent native render sent a visible `panelBox` container to the
   // glasses. The partial-render path only updates `panelBox` content, not its
   // position/size/border, so a box→no-box transition must trigger a full rebuild to
@@ -312,7 +316,6 @@ export class TelegramAppController {
 
   dispose() {
     this.openRequestId += 1
-    this.folderWarmGeneration += 1
     this.stopMessagePolling()
     this.stopChatPolling()
     for (const timer of [
@@ -321,7 +324,6 @@ export class TelegramAppController {
       this.deferredRootRefreshTimer,
       this.deferredMessageRefreshTimer,
       this.readAckFlushTimer,
-      this.startupPrefetchTimer,
       this.renderTimer,
       this.imageTimer,
       this.startupRetryTimer,
@@ -336,7 +338,6 @@ export class TelegramAppController {
     this.deferredRootRefreshTimer = undefined
     this.deferredMessageRefreshTimer = undefined
     this.readAckFlushTimer = undefined
-    this.startupPrefetchTimer = undefined
     this.renderTimer = undefined
     this.imageTimer = undefined
     this.startupRetryTimer = undefined
@@ -600,7 +601,11 @@ export class TelegramAppController {
     // Track swipe timing globally so the chat/topic-list auto-press path can suppress
     // selection-only events that the native list fires immediately after a scroll.
     if (input.type === 'swipeUp' || input.type === 'swipeDown') {
-      this.lastSwipeAt = Date.now()
+      const now = Date.now()
+      const gap = input.type === this.lastSwipeType ? now - this.lastSwipeAt : Infinity
+      this.swipeRows = gap < SWIPE_PAGE_MS ? PAGE_ROWS : gap < SWIPE_HALF_PAGE_MS ? HALF_PAGE_ROWS : 1
+      this.lastSwipeAt = now
+      this.lastSwipeType = input.type
     }
     if (input.type === 'foreground') {
       this.cancelPendingMessagePress()
@@ -1073,6 +1078,12 @@ export class TelegramAppController {
       await this.startRecordingFromMessages(state, sidebarContext(state))
       return
     }
+    if (input.type === 'press' && this.failedSpeech?.threadKey === messageThreadKey(state)) {
+      const { again } = this.failedSpeech
+      this.failedSpeech = undefined
+      await again()
+      return
+    }
     // Recording is hold-to-record only. The simulator fixture harness cannot hold, so it keeps tap-to-record.
     if (input.type !== 'press' || !isTeleGlanceFixtureMode()) return
 
@@ -1304,6 +1315,7 @@ export class TelegramAppController {
   ) {
     this.lastMessagePressAt = Date.now()
     this.recordedBytes = 0
+    this.failedSpeech = undefined
     await this.setState({
       screen: 'sidebarRecording', focus: 'messages',
       chats: ctx.chats, selectedChatIndex: ctx.selectedChatIndex,
@@ -1377,7 +1389,8 @@ export class TelegramAppController {
           await didntCatch()
           return
         }
-        // Any other failure also returns to the thread with a short status instead of an error screen.
+        // Any other failure also returns to the thread with a short status, and keeps the recording for a press there.
+        this.failedSpeech = { threadKey: messageThreadKey(state), again: transcribeOnce }
         await this.setState(backToMessages(state, { status: TRANSCRIBE_FAILED_STATUS }))
         return
       }
@@ -1393,7 +1406,6 @@ export class TelegramAppController {
         selectedIndex: 0,
       })
     }
-    // A transcription failure keeps the recording: pressing on the error screen transcribes it again.
     await this.run(transcribeOnce, backToMessages(state), transcribeOnce)
   }
 
@@ -1581,7 +1593,6 @@ export class TelegramAppController {
         if (current.screen === 'sidebar' && current.focus === 'chats' && this.activeFolderId === undefined) {
           await this.setState({ ...current, folderLabel: this.folderLabel() })
         }
-        this.scheduleFolderWarm()
       }).catch(() => undefined)
       // The chat list has no preview panel, so nothing is fetched until a chat is opened.
     }, previous)
@@ -1732,39 +1743,6 @@ export class TelegramAppController {
     for (const message of photos) {
       void this.loadPhoto(String(chat.id), String(message.id)).catch(() => undefined)
     }
-  }
-
-  /** Fetch the first page of every folder in the background, one at a time, never during input. */
-  private scheduleFolderWarm() {
-    const generation = ++this.folderWarmGeneration
-    if (this.folders.length === 0) return
-    if (this.startupPrefetchTimer) clearTimeout(this.startupPrefetchTimer)
-    const step = async (pending: Folder[]) => {
-      if (generation !== this.folderWarmGeneration) return
-      const [folder, ...rest] = pending
-      if (!folder) return
-      if (this.isInputQuiet()) {
-        this.startupPrefetchTimer = setTimeout(() => void step(pending), Math.max(250, this.msUntilQuiet()))
-        return
-      }
-      const key = this.folderKey(folder.id)
-      if (!this.folderChatsCache.has(key)) {
-        try {
-          const chats = await this.api.listChats(CHAT_LIST_LIMIT, { folderId: folder.id })
-          // Never overwrite a folder the user loaded (and maybe scrolled further) in the meantime.
-          if (generation === this.folderWarmGeneration && !this.folderChatsCache.has(key)) {
-            this.folderChatsCache.set(key, { chats, hasMore: chats.length >= CHAT_LIST_LIMIT })
-          }
-        } catch {
-          // Warming is best effort; switching to the folder fetches it normally.
-        }
-      }
-      if (generation !== this.folderWarmGeneration) return
-      this.startupPrefetchTimer = setTimeout(() => void step(rest), 300)
-    }
-    this.startupPrefetchTimer = setTimeout(() => void step([...this.folders]), FOLDER_WARM_DELAY_MS)
-    const maybeNodeTimeout = this.startupPrefetchTimer as unknown as { unref?: () => void }
-    maybeNodeTimeout.unref?.()
   }
 
   /** Chat-list state for the active folder; every rebuild goes through here so the title keeps its folder label. */
@@ -2218,7 +2196,7 @@ export class TelegramAppController {
 
   private async loadOlderMessages(state: Extract<AppState, { screen: 'sidebar'; focus: 'messages' }>) {
     const currentOffset = state.scrollOffset ?? 0
-    const nextOffset = nextMessageScrollOffset(state.messages, currentOffset, 'up')
+    const nextOffset = scrollOffsetByRows(state.messages, currentOffset, 'up', this.swipeRows)
     if (nextOffset !== currentOffset) {
       await this.setState({
         ...state,
@@ -2251,7 +2229,7 @@ export class TelegramAppController {
   }
 
   private async loadNewerMessages(state: Extract<AppState, { screen: 'sidebar'; focus: 'messages' }>) {
-    const nextOffset = nextMessageScrollOffset(state.messages, state.scrollOffset ?? 0, 'down')
+    const nextOffset = scrollOffsetByRows(state.messages, state.scrollOffset ?? 0, 'down', this.swipeRows)
     if (nextOffset === (state.scrollOffset ?? 0)) return
     // Back at the newest message: drop history beyond the window (scroll offsets count from the newest
     // message, so the view does not move). Scrolling up again pages the dropped messages back in.

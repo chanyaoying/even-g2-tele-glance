@@ -6,7 +6,7 @@ easy to test on their own. app.services.telegram re-exports them for existing ca
 import logging
 from collections import OrderedDict
 from datetime import datetime, timezone
-from typing import Any, Literal, Optional, Union
+from typing import Any, Literal, NamedTuple, Optional, Union
 
 from app.models import ChatSummary, MessageSummary, ReplyInfo, TelegramUpdate, TopicSummary, TypingUpdate
 from app.services.message_content import forwarded_from, link_info, media_label, poll_info, reply_preview, reply_target_id, rich_text, service_text
@@ -133,13 +133,13 @@ def normalize_message(message: Any, entities_by_peer: Optional[dict[int, Any]] =
     if sender is None and entities_by_peer:
         sender = entities_by_peer.get(_message_peer_key(message))
     sender_name = _display_name(sender) if sender is not None else None
-    media = "photo" if _is_photo_message(message) else "sticker" if _is_sticker_message(message) else None
+    media = "photo" if _is_photo_message(message) or still_source(message) is not None else "sticker" if _is_sticker_message(message) else None
     poll = poll_info(message)
     link = link_info(message)
     service = getattr(message, "action", None) is not None and not (getattr(message, "message", None) or "")
     if service:
         text = service_text(message, sender_name)
-    elif media == "photo":
+    elif _is_photo_message(message):
         text = _photo_text(message)
     elif media == "sticker":
         text = "[sticker]"
@@ -259,6 +259,21 @@ async def attach_replies(
 def _is_photo_message(message: Any) -> bool:
     # Only real photos: link previews also expose `.photo` but are not worth an image download.
     return type(getattr(message, "media", None)).__name__ == "MessageMediaPhoto"
+
+
+class StillSource(NamedTuple):
+    """The stored previews of a GIF or video, in the shape of a photo's sizes."""
+
+    sizes: list
+
+
+def still_source(message: Any) -> Optional[StillSource]:
+    """The still Telegram keeps of a GIF, round video or video, or None when it has none worth showing."""
+    if type(getattr(message, "media", None)).__name__ != "MessageMediaDocument" or _is_sticker_message(message):
+        return None
+    document = next((d for kind in ("video_note", "gif", "video") if (d := getattr(message, kind, None)) is not None), None)
+    sizes = [size for size in getattr(document, "thumbs", None) or [] if type(size).__name__ not in _NON_DOWNLOAD_SIZES]
+    return StillSource(sizes) if sizes else None
 
 
 def _is_sticker_message(message: Any) -> bool:
