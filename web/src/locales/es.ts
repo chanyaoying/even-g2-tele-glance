@@ -52,6 +52,7 @@ const es: LocaleStrings = {
   // ── Phone UI: ChatScreen state descriptions ──
   phoneScreenOff: 'Pantalla apagada. Doble toque para activar.',
   phoneRecording: 'Grabando en las gafas\u2026',
+  phoneGlassesNotAnswering: 'Las gafas no responden. TeleGlance sigue intentándolo; lo que muestran puede ser antiguo.',
   phoneTranscribing: 'Transcribiendo respuesta\u2026',
   phoneConfirmOnGlasses: 'Confirmar respuesta en gafas: ',
   phoneSendingReply: 'Enviando respuesta\u2026',

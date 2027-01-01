@@ -45,6 +45,7 @@ const sv: LocaleStrings = {
   sanitizeGreen: '[grön]',
   phoneScreenOff: 'Glasögonens skärm är avstängd. Dubbelklicka på glasögonen för att väcka.',
   phoneRecording: 'Spelar in på glasögonen\u2026',
+  phoneGlassesNotAnswering: 'Glasögonen svarar inte. TeleGlance fortsätter försöka; det de visar kan vara gammalt.',
   phoneTranscribing: 'Transkriberar röstsvar\u2026',
   phoneConfirmOnGlasses: 'Bekräfta svar på glasögonen: ',
   phoneSendingReply: 'Skickar svar…',

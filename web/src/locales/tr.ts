@@ -45,6 +45,7 @@ const tr: LocaleStrings = {
   sanitizeGreen: '[yeşil]',
   phoneScreenOff: 'Gözlük ekranı kapalı. Uyandırmak için gözlüğe çift tıklayın.',
   phoneRecording: 'Gözlükte kayıt yapılıyor\u2026',
+  phoneGlassesNotAnswering: 'Gözlük yanıt vermiyor. TeleGlance denemeye devam ediyor; ekrandaki görüntü eski olabilir.',
   phoneTranscribing: 'Sesli yanıt metne dönüştürülüyor\u2026',
   phoneConfirmOnGlasses: 'Gözlükte yanıtı onaylayın: ',
   phoneSendingReply: 'Yanıt gönderiliyor…',

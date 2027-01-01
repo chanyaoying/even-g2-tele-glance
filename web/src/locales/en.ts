@@ -76,6 +76,7 @@ const en = {
   // ── Phone UI: ChatScreen state descriptions ──
   phoneScreenOff: 'Glasses screen is off. Double-click glasses to wake.',
   phoneRecording: 'Recording on glasses\u2026',
+  phoneGlassesNotAnswering: 'The glasses are not answering. TeleGlance keeps trying; the screen on them may be old.',
   phoneTranscribing: 'Transcribing voice reply\u2026',
   phoneConfirmOnGlasses: 'Confirm reply on glasses: ',
   phoneSendingReply: 'Sending reply…',

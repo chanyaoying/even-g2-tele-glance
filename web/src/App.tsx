@@ -9,7 +9,7 @@ import { getLocale } from './locales'
 type Route = 'chat' | 'settings'
 
 function AppShell() {
-  const { state, startupError, settings, localeVersion } = useApp()
+  const { state, startupError, glassesAnswering, settings, localeVersion } = useApp()
   const l = getLocale()
   void localeVersion // force re-render on locale change
   const needsSetup = state.screen === 'auth' && !hasRequiredSetup(settings)
@@ -36,6 +36,7 @@ function AppShell() {
         </button>
       </header>
       {startupError && <div className="error-banner" role="alert">{startupError}</div>}
+      {!glassesAnswering && <div className="error-banner" role="status">{l.phoneGlassesNotAnswering}</div>}
       {setupBanner && <div className="error-banner" role="alert">{setupBanner}</div>}
       {route === 'settings' ? <SettingsScreen buildVersion={APP_BUILD_VERSION} /> : <ChatScreen />}
     </div>

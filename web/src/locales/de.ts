@@ -25,6 +25,7 @@ const de: LocaleStrings = {
   phoneSend: 'Senden',
   phoneSendFailed: 'Senden fehlgeschlagen',
   phoneSendingReply: 'Sende Antwort…',
+  phoneGlassesNotAnswering: 'Die Brille antwortet nicht. TeleGlance versucht es weiter; ihre Anzeige kann veraltet sein.',
   phoneTranscribing: 'Sprachantwort wird transkribiert…',
   phoneVerifyCode: 'Code prüfen',
   sanitizeGreen: '[grün]',

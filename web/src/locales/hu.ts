@@ -45,6 +45,7 @@ const hu: LocaleStrings = {
   sanitizeGreen: '[zöld]',
   phoneScreenOff: 'A szemüveg képernyője ki van kapcsolva. Nyomd meg kétszer a szemüveget az ébresztéshez.',
   phoneRecording: 'Felvétel a szemüvegen\u2026',
+  phoneGlassesNotAnswering: 'A szemüveg nem válaszol. A TeleGlance tovább próbálkozik; a rajta látható kép régi lehet.',
   phoneTranscribing: 'Hangválasz átírása\u2026',
   phoneConfirmOnGlasses: 'Válasz megerősítése a szemüvegen: ',
   phoneSendingReply: 'Válasz küldése…',

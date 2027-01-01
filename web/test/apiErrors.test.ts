@@ -69,6 +69,19 @@ describe('HttpTelegramApi errors', () => {
     expect(error.detail).toContain('15s')
   })
 
+  it.each([[200], [503]])('gives up on an answer (%s) whose body stalls halfway', async (status) => {
+    vi.useFakeTimers()
+    const called = deferred()
+    vi.stubGlobal('fetch', vi.fn(async () => {
+      called.resolve()
+      return { ok: status === 200, status, headers: new Headers(), text: () => new Promise(() => undefined) }
+    }))
+    const pending = makeApi().listChats(5).catch((e) => e)
+    await called.promise
+    await vi.advanceTimersByTimeAsync(15_001)
+    expect((await pending).message).toBe(BACKEND_TIMEOUT_MESSAGE)
+  })
+
   it('does not time out a transcription at 15 s', async () => {
     vi.useFakeTimers()
     const called = deferred()

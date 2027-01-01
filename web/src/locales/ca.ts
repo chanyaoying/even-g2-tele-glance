@@ -45,6 +45,7 @@ const ca: LocaleStrings = {
   sanitizeGreen: 'Verd',
   phoneScreenOff: 'La pantalla de les ulleres està desactivada. Fes doble clic a les ulleres per despertar-te.',
   phoneRecording: 'Enregistrament en ulleres\u2026',
+  phoneGlassesNotAnswering: 'Les ulleres no responen. TeleGlance ho continua provant; el que mostren pot ser antic.',
   phoneTranscribing: 'Transcripció de la resposta de veu\u2026',
   phoneConfirmOnGlasses: 'Confirma la resposta sobre les ulleres:',
   phoneSendingReply: 'S\'està enviant la resposta...',

@@ -420,25 +420,31 @@ export class HttpTelegramApi implements TelegramApi {
     const controller = new AbortController()
     const timeoutMs = requestTimeoutMs(path, init.method)
     const timer = setTimeout(() => controller.abort(), timeoutMs)
+    const connectionError = () => {
+      if (countsForBackoff) this.noteBackendResult(true)
+      return controller.signal.aborted
+        ? new ApiError(BACKEND_TIMEOUT_MESSAGE, timeoutDetail(timeoutMs))
+        : new ApiError(BACKEND_UNREACHABLE_MESSAGE, getLocale().errorBackendUnreachable)
+    }
     let response: Response
+    let body: string
     try {
       response = await fetch(`${baseUrl}${path}`, {
         ...requestInit,
         headers,
         signal: controller.signal,
       })
-    } catch (error) {
-      if (countsForBackoff) this.noteBackendResult(true)
-      if (controller.signal.aborted) {
-        throw new ApiError(BACKEND_TIMEOUT_MESSAGE, timeoutDetail(timeoutMs))
-      }
-      throw new ApiError(BACKEND_UNREACHABLE_MESSAGE, getLocale().errorBackendUnreachable)
+      // The time limit covers the body too: an answer that stalled halfway was waited for for ever, and with it
+      // every later refresh of that chat.
+      body = await withAbort(response.text(), controller.signal)
+    } catch {
+      throw connectionError()
     } finally {
       clearTimeout(timer)
     }
     if (countsForBackoff) this.noteBackendResult(response.status === 502 || response.status === 503 || response.status === 504)
     if (!response.ok) {
-      const error = httpError(response, await this.errorResponseText(response, includeTelegramAuth))
+      const error = httpError(response, await this.errorResponseText(response, includeTelegramAuth, body))
       // "Busy, retry in N s" (Telegram unreachable): wait that long before the next request instead of piling on.
       // A busy transcription server or picture download says the same but must not hold up the chat list.
       if (countsForBackoff && error.status === 503 && error.retryAfterSeconds && path !== '/api/transcribe') {
@@ -446,7 +452,7 @@ export class HttpTelegramApi implements TelegramApi {
       }
       throw error
     }
-    const text = await this.responseText(response, includeTelegramAuth)
+    const text = await this.responseText(response, includeTelegramAuth, body)
     return JSON.parse(text) as T
   }
 
@@ -559,8 +565,8 @@ export class HttpTelegramApi implements TelegramApi {
     }
   }
 
-  private async responseText(response: Response, includeTelegramAuth: boolean) {
-    const text = await response.text()
+  private async responseText(response: Response, includeTelegramAuth: boolean, body?: string) {
+    const text = body ?? await response.text()
     if (!includeTelegramAuth || response.headers.get('X-TeleGlance-Encrypted') !== '1') return text
     const sharedSecret = this.getEffectiveSharedSecret()
     if (!sharedSecret) throw notConfiguredError(getLocale().errorSharedSecretRequired)
@@ -574,9 +580,9 @@ export class HttpTelegramApi implements TelegramApi {
    * route errors are encrypted like any response, and with a wrong shared secret they cannot be decrypted. That
    * must not surface as a crypto error: the status (and X-TeleGlance-Error) still classify it, so return ''.
    */
-  private async errorResponseText(response: Response, includeTelegramAuth: boolean) {
+  private async errorResponseText(response: Response, includeTelegramAuth: boolean, body?: string) {
     try {
-      return await this.responseText(response, includeTelegramAuth)
+      return await this.responseText(response, includeTelegramAuth, body)
     } catch {
       return ''
     }
@@ -664,6 +670,16 @@ const STREAM_HEALTHY_MS = 30_000
 export function isUnrecoverableStreamError(error: unknown): boolean {
   if (!(error instanceof ApiError)) return false
   return error.status === 401 || error.status === 403 || error.kind === 'notConfigured'
+}
+
+/** Not every WebView ends a body that is being read when its request is aborted, so stop waiting for it here. */
+function withAbort<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const aborted = () => reject(new DOMException('aborted', 'AbortError'))
+    if (signal.aborted) return aborted()
+    signal.addEventListener('abort', aborted, { once: true })
+    promise.then(resolve, reject).finally(() => signal.removeEventListener('abort', aborted))
+  })
 }
 
 function sleepUnlessAborted(ms: number, signal: AbortSignal): Promise<void> {

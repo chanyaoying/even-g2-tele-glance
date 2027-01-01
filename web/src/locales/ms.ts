@@ -44,6 +44,7 @@ const ms: LocaleStrings = {
 
   phoneScreenOff: 'Skrin cermin mata mati...',
   phoneRecording: 'Merakam di cermin mata...',
+  phoneGlassesNotAnswering: 'Cermin mata tidak bertindak balas. TeleGlance terus mencuba; paparannya mungkin sudah lama.',
   phoneTranscribing: 'Mentranskripsi balasan suara...',
   phoneConfirmOnGlasses: 'Sahkan balasan di cermin mata: ',
   phoneSendingReply: 'Menghantar balasan...',

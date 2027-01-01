@@ -45,6 +45,7 @@ const sk: LocaleStrings = {
   sanitizeGreen: '[zelená]',
   phoneScreenOff: 'Obrazovka okuliarov je vypnutá. Dvojitým kliknutím na okuliare ich prebudíte.',
   phoneRecording: 'Nahrávanie na okuliare\u2026',
+  phoneGlassesNotAnswering: 'Okuliare neodpovedajú. TeleGlance to skúša ďalej; zobrazenie na nich môže byť staré.',
   phoneTranscribing: 'Prepisovanie hlasovej odpovede\u2026',
   phoneConfirmOnGlasses: 'Potvrďte odpoveď na okuliaroch: ',
   phoneSendingReply: 'Odosielanie odpovede…',

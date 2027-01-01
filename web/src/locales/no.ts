@@ -45,6 +45,7 @@ const no: LocaleStrings = {
   sanitizeGreen: '[grønn]',
   phoneScreenOff: 'Brilleskjermen er av. Dobbelttrykk på brillene for å vekke.',
   phoneRecording: 'Tar opp på brillene\u2026',
+  phoneGlassesNotAnswering: 'Brillene svarer ikke. TeleGlance prøver videre; det de viser, kan være gammelt.',
   phoneTranscribing: 'Transkriberer talesvar\u2026',
   phoneConfirmOnGlasses: 'Bekreft svar på brillene: ',
   phoneSendingReply: 'Sender svar…',

@@ -46,6 +46,7 @@ const ko: LocaleStrings = {
 
   phoneScreenOff: 'Ankyeong hwamyeon kkeojim...',
   phoneRecording: 'Ankyeong-eseo nogeum-jung...',
+  phoneGlassesNotAnswering: 'Angyeong-i eungdaphaji anseumnida. TeleGlance-ga gyesok sido jung-imnida. Hwamyeon-i oraedoen geosil su isseumnida.',
   phoneTranscribing: 'Eumseong dapjang munjahwa-jung...',
   phoneConfirmOnGlasses: 'Ankyeong-eseo dapjang hwagin: ',
   phoneSendingReply: 'Dapjang jeonsong-jung...',

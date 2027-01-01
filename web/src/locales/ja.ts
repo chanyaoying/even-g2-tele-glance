@@ -46,6 +46,7 @@ const ja: LocaleStrings = {
 
   phoneScreenOff: 'Megane gamen ofu...',
   phoneRecording: 'Megane de rokuon-chuu...',
+  phoneGlassesNotAnswering: 'Megane ga outou shimasen. TeleGlance wa saishikou-chuu desu. Hyouji ga furui kanousei ga arimasu.',
   phoneTranscribing: 'Onsei henji moji-ka-chuu...',
   phoneConfirmOnGlasses: 'Megane de henji kakunin: ',
   phoneSendingReply: 'Henji sōshin-chuu...',

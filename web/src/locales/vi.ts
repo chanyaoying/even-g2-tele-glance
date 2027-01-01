@@ -45,6 +45,7 @@ const vi: LocaleStrings = {
   sanitizeGreen: '[xanh lá]',
   phoneScreenOff: 'Màn hình kính đã tắt. Nhấn đúp vào kính để bật.',
   phoneRecording: 'Đang ghi âm trên kính\u2026',
+  phoneGlassesNotAnswering: 'Kính không phản hồi. TeleGlance vẫn đang thử lại; nội dung trên kính có thể đã cũ.',
   phoneTranscribing: 'Đang phiên âm phản hồi bằng giọng nói\u2026',
   phoneConfirmOnGlasses: 'Xác nhận phản hồi trên kính: ',
   phoneSendingReply: 'Đang gửi phản hồi…',

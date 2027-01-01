@@ -51,6 +51,7 @@ const fr: LocaleStrings = {
   // ── Phone UI: ChatScreen ──
   phoneScreenOff: 'Écran lunettes éteint…',
   phoneRecording: 'Enregistrement sur lunettes…',
+  phoneGlassesNotAnswering: 'Les lunettes ne répondent pas. TeleGlance continue d’essayer ; leur affichage peut être ancien.',
   phoneTranscribing: 'Transcription réponse vocale…',
   phoneConfirmOnGlasses: 'Confirmer réponse sur lunettes: ',
   phoneSendingReply: 'Envoi réponse…',

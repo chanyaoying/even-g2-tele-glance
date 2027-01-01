@@ -46,6 +46,7 @@ const zh: LocaleStrings = {
 
   phoneScreenOff: 'Yanjing pingmu guanbi...',
   phoneRecording: 'Yanjing luyin-zhong...',
+  phoneGlassesNotAnswering: 'Yanjing meiyou huiying. TeleGlance zhengzai chongshi; xianshi neirong keneng yi guoshi.',
   phoneTranscribing: 'Yuyin huifu zhuanxie-zhong...',
   phoneConfirmOnGlasses: 'Zai yanjing shang queren huifu: ',
   phoneSendingReply: 'Fasong huifu-zhong...',

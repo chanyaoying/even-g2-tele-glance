@@ -45,6 +45,7 @@ const pl: LocaleStrings = {
   sanitizeGreen: '[zielony]',
   phoneScreenOff: 'Ekran okularów jest wyłączony. Kliknij dwukrotnie okulary, aby je wybudzić.',
   phoneRecording: 'Nagrywanie na okularach…',
+  phoneGlassesNotAnswering: 'Okulary nie odpowiadają. TeleGlance próbuje dalej; obraz na nich może być nieaktualny.',
   phoneTranscribing: 'Transkrypcja odpowiedzi głosowej…',
   phoneConfirmOnGlasses: 'Potwierdź odpowiedź na okularach: ',
   phoneSendingReply: 'Wysyłanie odpowiedzi…',

@@ -32,6 +32,8 @@ export interface GlassesBridge {
   updateImage?(png: Uint8Array): Promise<boolean>
   /** Resolves when no full page is being drawn or waiting; pictures are sent after it so they land on their page. */
   pageSettled?(): Promise<void>
+  /** Called with false when the glasses have stopped taking pages, and with true when they do again. */
+  onLinkChange?(listener: (ok: boolean) => void): void
   setAudioEnabled(enabled: boolean): Promise<void>
   getLocalStorage?(key: string): Promise<string>
   setLocalStorage?(key: string, value: string): Promise<boolean>
@@ -223,6 +225,8 @@ export class TelegramAppController {
   private notifyPending = false
   private openRequestId = 0
   private inputQuietUntil = 0
+  /** Counts transcriptions and sends; one that was left with a double press no longer changes the screen. */
+  private speechRun = 0
   private typingTimer: ReturnType<typeof setTimeout> | undefined
   private imageTimer: ReturnType<typeof setTimeout> | undefined
   /** True once scrolling has paused, so a picture page may carry its picture. */
@@ -434,16 +438,28 @@ export class TelegramAppController {
       this.state = { ...state, typing: { userName: update.userName, expiresAt: Date.now() + 5000 } }
       this.enqueueNotify()
       this.startTypingTimer()
-      this.enqueueRender(this.state)
+      this.renderTyping()
       return
     }
     if (update.action === 'cancel') {
       this.state = { ...state, typing: null }
       this.enqueueNotify()
       this.cancelTypingTimer()
-      this.enqueueRender(this.state)
+      this.renderTyping()
       return
     }
+  }
+
+  /** "... is typing" is one line of text: redrawing the page for it sent the picture again with every notice. */
+  private renderTyping() {
+    const model = this.model(this.state)
+    if (this.pendingRenderState || !this.bridge.enqueueSidebarPanel || model.kind !== 'sidebar') this.enqueueRender(this.state)
+    else this.bridge.enqueueSidebarPanel(model)
+  }
+
+  private isShowingThread(thread: { chat: Chat; topic?: Topic }) {
+    const here = this.state
+    return here.screen === 'sidebar' && here.focus === 'messages' && messageThreadKey(here) === messageThreadKey(thread)
   }
 
   private startTypingTimer() {
@@ -454,7 +470,7 @@ export class TelegramAppController {
     this.typingTimer = setTimeout(() => {
       if (this.state.screen === 'sidebar' && this.state.focus === 'messages' && this.state.typing) {
         this.state = { ...this.state, typing: null }
-        this.enqueueRender(this.state)
+        this.renderTyping()
       }
     }, delay)
     const maybeNodeTimeout = this.typingTimer as unknown as { unref?: () => void }
@@ -714,9 +730,16 @@ export class TelegramAppController {
       case 'error':
         await this.handleError(state, input)
         return
+      // Waiting screens last as long as the network does, so a double press always leads out of them.
       case 'loading':
+        if (input.type === 'doublePress') await this.bridge.showExitConfirmation?.()
+        return
       case 'sidebarTranscribing':
       case 'sidebarSending':
+        if (input.type === 'doublePress') {
+          this.speechRun += 1 // the answer that is still to come belongs to a screen that was left
+          await this.setState(backToMessages(state))
+        }
         return
     }
   }
@@ -1334,15 +1357,18 @@ export class TelegramAppController {
     const wav = pcmChunksToWav(state.chunks)
     const context = speechContext(state)
     const transcribeOnce = async () => {
+      const run = ++this.speechRun
       await this.setState({ ...backToMessages(state), screen: 'sidebarTranscribing' as const })
       let transcript: string
       try {
         const startedAt = Date.now()
         const result = await this.api.transcribe(wav, this.runtimeConfig.language, context)
         transcript = result.text.trim()
+        if (run !== this.speechRun) return
         debugLog('transcribe', { ok: true, chars: transcript.length, durationMs: Date.now() - startedAt })
       } catch (error) {
         debugLog('transcribe', { ok: false, error: errorText(error) })
+        if (run !== this.speechRun) return
         // Near-silent audio, or sound without words, is "nothing heard", not a failure of the app.
         if (error instanceof Error && /silent|no speech/i.test(error.message)) {
           if (isTeleGlanceFixtureMode()) logRecordingEvent('transcribe.end', { transcript: '', rejected: true })
@@ -1390,6 +1416,7 @@ export class TelegramAppController {
     // A second press while the send is in flight must never send the same reply twice.
     if (this.sendInFlight) return
     this.sendInFlight = true
+    const run = ++this.speechRun
     try {
       await this.setState({ ...backToMessages(state), screen: 'sidebarSending' as const, transcript: state.transcript })
       if (isTeleGlanceFixtureMode()) logRecordingEvent('confirm', { selected: 'send', transcript: state.transcript })
@@ -1398,9 +1425,16 @@ export class TelegramAppController {
       try {
         sent = await this.sendWithDuplicateCheck(state, state.transcript)
       } catch (error) {
-        // Back to the thread with a short status; the duplicate guard keeps a retry from sending twice.
+        // What was said must not be lost: ask again with the same words, also if the user had already left this
+        // screen for the thread. The duplicate guard keeps a retry from sending twice.
         debugLog('send', { ok: false, error: errorText(error) })
-        await this.setState(backToMessages(state, { status: SEND_FAILED_STATUS }))
+        if (run === this.speechRun || this.isShowingThread(state)) {
+          await this.setState({ ...backToMessages(state), screen: 'sidebarConfirm' as const, transcript: state.transcript, selectedIndex: 0, sendError: SEND_FAILED_STATUS })
+        }
+        return
+      }
+      if (run !== this.speechRun) {
+        void this.refreshAfterSend(state, sent)
         return
       }
       await this.run(async () => {

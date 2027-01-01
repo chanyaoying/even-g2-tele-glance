@@ -45,6 +45,7 @@ const nl: LocaleStrings = {
   sanitizeGreen: '[groen]',
   phoneScreenOff: 'Scherm van de bril is uit. Dubbelklik op de bril om te activeren.',
   phoneRecording: 'Opnemen op de bril…',
+  phoneGlassesNotAnswering: 'De bril reageert niet. TeleGlance blijft het proberen; het beeld op de bril kan oud zijn.',
   phoneTranscribing: 'Spraakantwoord transcriberen…',
   phoneConfirmOnGlasses: 'Bevestig antwoord op de bril: ',
   phoneSendingReply: 'Antwoord verzenden…',

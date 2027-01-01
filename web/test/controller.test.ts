@@ -2053,7 +2053,7 @@ describe('TelegramAppController', () => {
     })
   })
 
-  it('returns to the thread with a short status when sending fails', async () => {
+  it('asks again with the same words when sending fails, and sends them on the next press', async () => {
     const api = fakeApi({ authorized: true, transcription: { text: 'Send this' } })
     vi.mocked(api.sendMessage).mockRejectedValueOnce(new Error('Flood wait'))
     const controller = new TelegramAppController(api, fakeBridge(), 0)
@@ -2066,8 +2066,84 @@ describe('TelegramAppController', () => {
     await controller.dispatch({ type: 'press' })
     await flushAsync()
     await flushAsync()
-    expect(controller.snapshot).toMatchObject({ screen: 'sidebar', focus: 'messages', status: 'Send failed' })
+    expect(controller.snapshot).toMatchObject({ screen: 'sidebarConfirm', transcript: 'Send this', selectedIndex: 0, sendError: 'Send failed' })
     expect(vi.mocked(api.sendMessage)).toHaveBeenCalledTimes(1)
+
+    await controller.dispatch({ type: 'press' })
+    await flushAsync()
+    expect(vi.mocked(api.sendMessage)).toHaveBeenCalledTimes(2)
+    expect(vi.mocked(api.sendMessage).mock.lastCall?.[1]).toMatchObject({ text: 'Send this' })
+    expect(controller.snapshot).toMatchObject({ screen: 'sidebar', focus: 'messages' })
+  })
+
+  describe('waiting screens can be left with a double press', () => {
+    const hold = async (controller: TelegramAppController) => {
+      await controller.init()
+      await controller.dispatch({ type: 'press' })
+      await controller.dispatch({ type: 'longPress' })
+      await controller.dispatch({ type: 'audioChunk', pcm: speechLikePcm() })
+    }
+
+    it('while transcribing; the late text does not pull the user back', async () => {
+      const api = fakeApi({ authorized: true })
+      let answer: (result: TranscriptionResult) => void = () => undefined
+      vi.mocked(api.transcribe).mockReturnValueOnce(new Promise((resolve) => { answer = resolve }))
+      const controller = new TelegramAppController(api, fakeBridge(), 0)
+      await hold(controller)
+      const released = controller.dispatch({ type: 'longPressRelease' })
+      await flushAsync()
+      expect(controller.snapshot.screen).toBe('sidebarTranscribing')
+      await controller.dispatch({ type: 'doublePress' })
+      expect(controller.snapshot).toMatchObject({ screen: 'sidebar', focus: 'messages' })
+      answer({ text: 'too late' })
+      await released
+      await flushAsync()
+      expect(controller.snapshot).toMatchObject({ screen: 'sidebar', focus: 'messages' })
+    })
+
+    it.each([['sent', false], ['failed', true]] as const)('while sending; the reply that %s later is not lost', async (_how, fails) => {
+      const api = fakeApi({ authorized: true, transcription: { text: 'Hello' } })
+      let finish: () => void = () => undefined
+      vi.mocked(api.sendMessage).mockReturnValueOnce(new Promise((resolve, reject) => {
+        finish = () => (fails ? reject(new Error('gone')) : resolve({ id: '101', sender: 'Me', text: 'Hello', sentAt: '2026-05-29T10:01:00Z', outgoing: true }))
+      }))
+      const controller = new TelegramAppController(api, fakeBridge(), 0)
+      await hold(controller)
+      await controller.dispatch({ type: 'longPressRelease' })
+      const sending = controller.dispatch({ type: 'press' })
+      await flushAsync()
+      expect(controller.snapshot.screen).toBe('sidebarSending')
+      await controller.dispatch({ type: 'doublePress' })
+      expect(controller.snapshot).toMatchObject({ screen: 'sidebar', focus: 'messages' })
+      finish()
+      await sending
+      await flushAsync()
+      if (fails) expect(controller.snapshot).toMatchObject({ screen: 'sidebarConfirm', transcript: 'Hello', sendError: 'Send failed' })
+      else expect(controller.snapshot).toMatchObject({ screen: 'sidebar', focus: 'messages' })
+    })
+
+    it('while loading: the way out of the app', async () => {
+      const bridge = fakeBridge()
+      const controller = new TelegramAppController(fakeApi({ authorized: true }), bridge, 0)
+      await controller.dispatch({ type: 'doublePress' })
+      expect(bridge.showExitConfirmation).toHaveBeenCalledTimes(1)
+    })
+  })
+
+  it('shows a typing notice as one line of text, without drawing the page and its picture again', async () => {
+    const bridge = fakeBridge()
+    const controller = new TelegramAppController(fakeApi({ authorized: true }), bridge, 0)
+    await controller.init()
+    await controller.dispatch({ type: 'press' })
+    await flushAsync()
+    await sleep(50)
+    vi.mocked(bridge.render).mockClear()
+    for (const action of ['typing', 'typing', 'cancel', 'typing'] as const) {
+      await controller.handleTelegramUpdate({ type: 'typing', chatId: FAKE_CHAT_ID, topicId: null, userName: 'Ann', action })
+    }
+    await sleep(50)
+    expect(bridge.render).not.toHaveBeenCalled()
+    expect(vi.mocked(bridge.enqueueSidebarPanel!).mock.lastCall?.[0].panelFooter).toContain('Ann')
   })
 
   it('returns to the thread with a short status when the recording was silent', async () => {
@@ -2338,7 +2414,7 @@ describe('TelegramAppController', () => {
     await flushAsync()
     const renderMock = vi.mocked(bridge.render)
     renderMock.mockClear()
-    const renderSidebarPanelMock = vi.mocked(bridge.renderSidebarPanel ?? (() => undefined))
+    const renderSidebarPanelMock = vi.mocked(bridge.enqueueSidebarPanel!)
     renderSidebarPanelMock.mockClear()
 
     // Inject typing update from another user

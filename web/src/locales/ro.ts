@@ -45,6 +45,7 @@ const ro: LocaleStrings = {
   sanitizeGreen: '[verde]',
   phoneScreenOff: 'Ecranul ochelarilor este stins. Apasă de două ori pe ochelari pentru a-i activa.',
   phoneRecording: 'Se înregistrează pe ochelari\u2026',
+  phoneGlassesNotAnswering: 'Ochelarii nu răspund. TeleGlance încearcă în continuare; ce afișează poate fi vechi.',
   phoneTranscribing: 'Se transcrie răspunsul vocal\u2026',
   phoneConfirmOnGlasses: 'Confirmă răspunsul pe ochelari: ',
   phoneSendingReply: 'Se trimite răspunsul…',

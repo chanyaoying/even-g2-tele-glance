@@ -45,6 +45,7 @@ const fi: LocaleStrings = {
   sanitizeGreen: '[vihreä]',
   phoneScreenOff: 'Lasien näyttö on pois päältä. Kaksoisnapauta laseja herättääksesi ne.',
   phoneRecording: 'Nauhoitetaan laseilla…',
+  phoneGlassesNotAnswering: 'Lasit eivät vastaa. TeleGlance yrittää edelleen; niiden näyttö voi olla vanhentunut.',
   phoneTranscribing: 'Transkriboidaan puhevastausta…',
   phoneConfirmOnGlasses: 'Vahvista vastaus laseilla: ',
   phoneSendingReply: 'Lähetetään vastausta…',

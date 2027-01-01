@@ -45,6 +45,7 @@ const id: LocaleStrings = {
   sanitizeGreen: '[hijau]',
   phoneScreenOff: 'Layar kacamata mati. Klik dua kali kacamata untuk membangunkan.',
   phoneRecording: 'Merekam di kacamata…',
+  phoneGlassesNotAnswering: 'Kacamata tidak merespons. TeleGlance terus mencoba; tampilannya mungkin sudah lama.',
   phoneTranscribing: 'Mentranskripsi balasan suara…',
   phoneConfirmOnGlasses: 'Konfirmasi balasan di kacamata: ',
   phoneSendingReply: 'Mengirim balasan…',

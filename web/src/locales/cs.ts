@@ -45,6 +45,7 @@ const cs: LocaleStrings = {
   sanitizeGreen: 'Zelené',
   phoneScreenOff: 'Obrazovka brýlí je vypnutá. Dvojitým kliknutím na brýle se probudíte.',
   phoneRecording: 'Nahrávání na brýle\u2026',
+  phoneGlassesNotAnswering: 'Brýle neodpovídají. TeleGlance to zkouší dál; zobrazení na nich může být staré.',
   phoneTranscribing: 'Přepis hlasové odpovědi\u2026',
   phoneConfirmOnGlasses: 'Potvrďte odpověď na brýlích:',
   phoneSendingReply: 'Odesílání odpovědi...',

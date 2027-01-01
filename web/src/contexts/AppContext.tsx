@@ -26,6 +26,8 @@ type AppContextValue = {
   state: AppState
   settings: FrontendConfig
   startupError: string | null
+  /** False while the glasses do not take what the app draws: what they show may be old. */
+  glassesAnswering: boolean
   dispatch: (input: AppInput) => Promise<void>
   sendText: (text: string) => Promise<void>
   startPhoneLogin: (phone: string) => Promise<void>
@@ -49,6 +51,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [settings, setSettings] = useState(loadFrontendConfig)
   const [state, setState] = useState<AppState>(() => ({ screen: 'loading', message: getLocale().errorStarting }))
   const [startupError, setStartupError] = useState<string | null>(null)
+  const [glassesAnswering, setGlassesAnswering] = useState(true)
   const [localeVersion, setLocaleVersion] = useState(0)
   const settingsRef = useRef(settings)
   const controllerRef = useRef<TelegramAppController | null>(null)
@@ -74,8 +77,12 @@ export function AppProvider({ children }: { children: ReactNode }) {
             authConfig: () => settingsRef.current,
             dispatchContextProvider: () => controllerRef.current?.getDispatchContext() ?? { inputQuiet: false, backgroundWorkActive: false },
           },
-        ).catch(() => fallbackBridge)
+        ).catch(() => {
+          if (active) setGlassesAnswering(false)
+          return fallbackBridge
+        })
         if (!active) return
+        glasses.onLinkChange?.((ok) => { if (active) setGlassesAnswering(ok) })
         appStorageRef.current = glasses
         const fixtureMode = isTeleGlanceFixtureMode()
         const restoredSettings = fixtureMode
@@ -312,6 +319,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     state,
     settings,
     startupError,
+    glassesAnswering,
     localeVersion,
     dispatch,
     sendText,
@@ -322,7 +330,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     logoutTelegram,
     clearCache,
     testConnection,
-  }), [clearCache, testConnection, dispatch, handleResetSettings, handleSaveSettings, localeVersion, logoutTelegram, sendText, settings, startPhoneLogin, startupError, state, verifyPhoneLogin])
+  }), [clearCache, testConnection, dispatch, handleResetSettings, handleSaveSettings, localeVersion, logoutTelegram, sendText, settings, startPhoneLogin, startupError, glassesAnswering, state, verifyPhoneLogin])
 
   return <AppContext.Provider value={value}>{children}</AppContext.Provider>
 }
