@@ -44,6 +44,8 @@ case "${1:-}" in
 	;;
 esac
 
+./dev passed # refuses a version that has not passed ./dev check
 check
 deploy
+./dev released || echo "the release's numbers were not noted (./dev released)" >&2 # the deploy itself is done
 echo "deployed"
